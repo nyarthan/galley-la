@@ -1,11 +1,7 @@
 import * as Cloudflare from "alchemy/Cloudflare";
 import * as Effect from "effect/Effect";
-import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import * as FetchHttpClient from "effect/unstable/http/FetchHttpClient";
-import * as HttpClient from "effect/unstable/http/HttpClient";
-import { makeGitHubApi } from "./github-api.ts";
-import { makeGitHubApiTransport } from "./github-http.ts";
+import GitHubTokenBroker from "./github-token-broker.ts";
 import RepositorySandbox, { type RestrictedProcessStatus } from "./repository-sandbox.ts";
 import { Database, Storage } from "./resources.ts";
 import { isTerminalProcess } from "./sandbox-api.ts";
@@ -37,16 +33,10 @@ export const repositoryRunLogKey = (runId: string, attemptId: string): string =>
 export default class RepositoryRunWorkflow extends Cloudflare.Workflow<RepositoryRunWorkflow>()(
   "RepositoryRunWorkflow",
   Effect.gen(function* () {
-    const environment = yield* Cloudflare.Workers.WorkerEnvironment;
     const database = yield* Cloudflare.D1.QueryDatabase(Database);
     const bucket = yield* Cloudflare.R2.ReadWriteBucket(Storage);
     const sandboxes = yield* RepositorySandbox;
-    const http = yield* HttpClient.HttpClient;
-    const configuredPrivateKey = environment["GITHUB_APP_PRIVATE_KEY"];
-    const privateKey = Redacted.isRedacted(configuredPrivateKey)
-      ? String(Redacted.value(configuredPrivateKey))
-      : String(configuredPrivateKey);
-    const github = makeGitHubApi(makeGitHubApiTransport(http), privateKey);
+    const tokenBrokers = yield* GitHubTokenBroker;
 
     return Effect.fn(function* (unknownInput: RepositoryRunInput) {
       const input = yield* Schema.decodeUnknownEffect(RepositoryRunInput)(unknownInput).pipe(
@@ -111,13 +101,12 @@ export default class RepositoryRunWorkflow extends Cloudflare.Workflow<Repositor
       const processId = yield* Cloudflare.Workflows.task(
         "mint-token-and-start-renovate",
         Effect.gen(function* () {
-          const token = yield* github.repositoryToken(
-            run.github_installation_id,
-            run.github_repository_id,
-          );
+          const token = yield* tokenBrokers
+            .getByName("github-app")
+            .repositoryToken(run.github_installation_id, run.github_repository_id);
           return yield* sandbox.startRenovate({
             repository: run.full_name,
-            token: Redacted.value(token.token),
+            token: token.token,
           });
         }).pipe(Effect.orDie),
         {
@@ -241,10 +230,6 @@ export default class RepositoryRunWorkflow extends Cloudflare.Workflow<Repositor
       };
     });
   }).pipe(
-    Effect.provide([
-      Cloudflare.D1.QueryDatabaseBinding,
-      Cloudflare.R2.ReadWriteBucketBinding,
-      FetchHttpClient.layer,
-    ]),
+    Effect.provide([Cloudflare.D1.QueryDatabaseBinding, Cloudflare.R2.ReadWriteBucketBinding]),
   ),
 ) {}
