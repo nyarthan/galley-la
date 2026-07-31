@@ -32,6 +32,13 @@ The Worker is available only at `https://galley-la.morgenstern.space`; its `work
 - `GET /platform/probes/<workflow-instance-id>`
 - `POST /platform/cache-probes` and `GET /platform/cache-probes/<workflow-instance-id>`
 - `POST /platform/timeout-probes` and `GET /platform/timeout-probes/<workflow-instance-id>`
+- `GET /repositories`
+- `POST /repositories/<github-repository-id>/runs`
+- `GET /runs/<run-id>`
+- `GET /runs/<run-id>/logs`
+- `POST /runs/<run-id>/cancel`
+
+The repository and run endpoints are the Access-protected operator API. Installed, non-archived repositories are enabled automatically. A manual run mints a repository-restricted GitHub installation token, executes Renovate, and persists its lifecycle in D1 plus logs and cache data in R2.
 
 The probe endpoints treat `repositoryId` as the stable name of an isolated Sandbox Durable Object. They expose only fixed platform tests for `renovate --version`, bounded cache backup/restore, and timeout termination; they do not accept repository URLs, arbitrary commands, or credentials.
 
