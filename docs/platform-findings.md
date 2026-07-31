@@ -44,6 +44,21 @@ This is intentionally bounded platform-proof code, not the production cache tran
 
 With the current Alchemy Container Durable Object integration, the R2 transfer is owned by the repository Durable Object so archive bytes do not cross the Workflow RPC boundary and no R2 credentials enter the container.
 
+## First GitHub repository run
+
+A real run against `nyarthan/galley-la-testing` completed successfully with Renovate `43.279.0`:
+
+- the Worker minted an installation token restricted to GitHub repository ID `1318446157`;
+- D1 transitioned the Repository Run and Run Attempt through `pending -> running -> succeeded`;
+- Renovate created `renovate/configure` and onboarding Pull Request #1;
+- complete logs were persisted under `runs/<run-id>/<attempt-id>/renovate.json`;
+- the repository cache snapshot was persisted successfully; and
+- the runtime was destroyed after completion.
+
+Cloudflare Workflow status is authoritative for orchestration health. D1 can remain `pending` or `running` if a Workflow fails before its finalization task, so the status endpoint reconciles terminal Workflow failures into D1. Operator polling must inspect the Workflow status rather than waiting only on D1.
+
+Container allocation uses bounded, jittered exponential backoff only for typed `NoContainerInstanceError` and `ContainerRateLimitedError`. Renovate execution and unrelated RPC/API failures are not retried.
+
 ## Background process control
 
 The deployed Sandbox supervisor supports the required restricted lifecycle through:
