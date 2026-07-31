@@ -20,6 +20,7 @@ const prepareDatabase = Effect.gen(function* () {
     "0001_initial.sql",
     "0002_github_control_plane.sql",
     "0003_repository_scheduling.sql",
+    "0004_stagger_repository_schedules.sql",
   ];
 
   for (const migrationFile of migrationFiles) {
@@ -79,6 +80,34 @@ describe("D1 migrations", () => {
       `);
 
       assert.isTrue(Exit.isFailure(duplicate));
+    }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect("prevents overlapping runs across the single container slot", () =>
+    Effect.gen(function* () {
+      const sql = yield* prepareDatabase;
+
+      yield* sql`
+        INSERT INTO repositories
+          (github_repository_id, github_installation_id, owner, name)
+        VALUES
+          (${1}, ${2}, ${"example"}, ${"one"}),
+          (${3}, ${2}, ${"example"}, ${"two"})
+      `;
+      yield* sql`
+        INSERT INTO runs
+          (id, github_repository_id, trigger, dry_run, status)
+        VALUES
+          (${"run-1"}, ${1}, ${"scheduled"}, ${0}, ${"running"})
+      `;
+      const overlap = yield* Effect.exit(sql`
+        INSERT INTO runs
+          (id, github_repository_id, trigger, dry_run, status)
+        VALUES
+          (${"run-2"}, ${3}, ${"scheduled"}, ${0}, ${"pending"})
+      `);
+
+      assert.isTrue(Exit.isFailure(overlap));
     }).pipe(Effect.provide(TestLayer)),
   );
 

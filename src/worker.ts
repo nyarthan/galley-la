@@ -369,8 +369,7 @@ export default class Api extends Cloudflare.Worker<Api>()(
                      AND next_run_at IS NOT NULL AND next_run_at <= ?
                      AND NOT EXISTS (
                        SELECT 1 FROM runs r
-                       WHERE r.github_repository_id = p.github_repository_id
-                         AND r.status IN ('pending', 'running')
+                       WHERE r.status IN ('pending', 'running')
                      )
                    ORDER BY next_run_at, github_repository_id LIMIT ?`,
                   )
@@ -472,10 +471,9 @@ export default class Api extends Cloudflare.Worker<Api>()(
             if (repository === null) return;
             const active = yield* database
               .prepare(
-                `SELECT id FROM runs WHERE github_repository_id = ?
-                 AND status IN ('pending', 'running')`,
+                `SELECT id FROM runs
+                 WHERE status IN ('pending', 'running') LIMIT 1`,
               )
-              .bind(body.repositoryId)
               .first();
             const nowMillis = yield* Clock.currentTimeMillis;
             const now = new Date(nowMillis).toISOString();
@@ -806,10 +804,9 @@ export default class Api extends Cloudflare.Worker<Api>()(
                   .first();
                 const active = yield* database
                   .prepare(
-                    `SELECT id FROM runs WHERE github_repository_id = ?
-                   AND status IN ('pending', 'running')`,
+                    `SELECT id FROM runs
+                     WHERE status IN ('pending', 'running') LIMIT 1`,
                   )
-                  .bind(githubRepositoryId)
                   .first();
                 if (repository === null || active !== null) return undefined;
                 const runId = crypto.randomUUID();

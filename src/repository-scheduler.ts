@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 
 export const REPOSITORY_DISPATCH_LIMIT = 1;
-export const REPOSITORY_DISPATCH_CRON = "*/15 * * * *";
+export const REPOSITORY_DISPATCH_CRON = "* * * * *";
 
 export interface ScheduledRepositoryRun {
   readonly githubRepositoryId: number;

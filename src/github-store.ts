@@ -102,7 +102,9 @@ export const makeGitHubReconciliationStore = (database: Cloudflare.D1.QueryDatab
             repository.defaultBranch,
             repository.private ? 1 : 0,
             repository.archived ? 1 : 0,
-            new Date(Date.parse(reconciledAt) + 60 * 60 * 1_000).toISOString(),
+            new Date(
+              Date.parse(reconciledAt) + (1 + (repository.id % 60)) * 60 * 1_000,
+            ).toISOString(),
             reconciledAt,
           ),
       ),
