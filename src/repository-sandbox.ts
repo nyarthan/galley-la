@@ -1,24 +1,20 @@
 import * as Cloudflare from "alchemy/Cloudflare";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
-import * as Schema from "effect/Schema";
-import * as HttpClientRequest from "effect/unstable/http/HttpClientRequest";
-import * as HttpClientResponse from "effect/unstable/http/HttpClientResponse";
-import { NormalRenovateRuntime } from "./renovate-runtime";
-
-const ExecuteResult = Schema.Struct({
-  exitCode: Schema.Number,
-  stderr: Schema.String,
-  stdout: Schema.String,
-  success: Schema.Boolean,
-});
+import { NormalRenovateRuntime } from "./renovate-runtime.ts";
+import { makeSandboxApi } from "./sandbox-api.ts";
 
 export class RuntimeCommandError extends Data.TaggedError("RuntimeCommandError")<{
   readonly exitCode: number;
   readonly stderr: string;
 }> {}
 
-export const renovateVersionFrom = Effect.fn(function* (result: typeof ExecuteResult.Type) {
+export const renovateVersionFrom = Effect.fn(function* (result: {
+  readonly exitCode: number;
+  readonly stderr: string;
+  readonly stdout: string;
+  readonly success: boolean;
+}) {
   if (!result.success) {
     return yield* new RuntimeCommandError({
       exitCode: result.exitCode,
@@ -34,21 +30,14 @@ export default class RepositorySandbox extends Cloudflare.DurableObject<Reposito
   Effect.gen(function* () {
     const runtime = yield* NormalRenovateRuntime;
 
-    return Effect.succeed({
-      renovateVersion: () =>
-        Effect.gen(function* () {
-          const { fetch } = yield* runtime.getTcpPort(3000);
-          const request = HttpClientRequest.post("http://container/api/execute").pipe(
-            HttpClientRequest.bodyJsonUnsafe({
-              command: "renovate --version",
-              timeoutMs: 30_000,
-            }),
-          );
-          const response = yield* fetch(request);
-          const result = yield* response.pipe(HttpClientResponse.schemaBodyJson(ExecuteResult));
+    return Effect.gen(function* () {
+      const { fetch } = yield* runtime.getTcpPort(3000);
+      const sandbox = makeSandboxApi(fetch);
 
-          return yield* renovateVersionFrom(result);
-        }),
+      return {
+        renovateVersion: () =>
+          sandbox.execute("renovate --version", 30_000).pipe(Effect.flatMap(renovateVersionFrom)),
+      };
     });
   }).pipe(
     Effect.provide(
