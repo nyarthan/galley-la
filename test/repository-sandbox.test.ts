@@ -157,7 +157,10 @@ describe("Repository Sandbox", () => {
       assert.notInclude(writes[0]?.content ?? "", "installation-token");
       assert.deepStrictEqual(started, {
         command: RENOVATE_RUN_COMMAND,
-        env: { RENOVATE_TOKEN: "installation-token" },
+        env: {
+          RENOVATE_CONFIG_FILE: RENOVATE_RUN_CONFIG_PATH,
+          RENOVATE_TOKEN: "installation-token",
+        },
         timeoutMs: RENOVATE_RUN_TIMEOUT_MS,
       });
     }),
