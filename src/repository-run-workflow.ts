@@ -1,5 +1,6 @@
 import * as Cloudflare from "alchemy/Cloudflare";
 import * as Effect from "effect/Effect";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import GitHubTokenBroker from "./github-token-broker.ts";
 import RepositorySandbox, { type RestrictedProcessStatus } from "./repository-sandbox.ts";
@@ -13,6 +14,24 @@ export type RepositoryRunInput = typeof RepositoryRunInput.Type;
 
 export const REPOSITORY_RUN_POLL_ATTEMPTS = 180;
 export const REPOSITORY_RUN_POLL_INTERVAL = "15 seconds";
+export const REPOSITORY_ALLOCATION_RETRIES = 5;
+
+export const isTransientContainerAllocationError = (error: unknown): boolean =>
+  typeof error === "object" &&
+  error !== null &&
+  "_tag" in error &&
+  (error._tag === "NoContainerInstanceError" || error._tag === "ContainerRateLimitedError");
+
+export const retryTransientContainerAllocation = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> =>
+  effect.pipe(
+    Effect.retry({
+      schedule: Schedule.jittered(Schedule.exponential("1 second")),
+      times: REPOSITORY_ALLOCATION_RETRIES,
+      while: isTransientContainerAllocationError,
+    }),
+  );
 
 interface RunRecord {
   readonly container_class: "heavy" | "normal";
@@ -92,9 +111,23 @@ export default class RepositoryRunWorkflow extends Cloudflare.Workflow<Repositor
 
       const restore = yield* Cloudflare.Workflows.task(
         "restore-repository-cache",
-        sandbox
-          .restoreCacheProbeSnapshot(cacheKey)
-          .pipe(Effect.catch(() => Effect.succeed({ outcome: "cold" as const }))),
+        retryTransientContainerAllocation(sandbox.restoreCacheProbeSnapshot(cacheKey)).pipe(
+          Effect.catch((error) =>
+            database
+              .prepare(
+                `UPDATE attempts SET cache_restore_status = 'failed',
+                   failure_detail = ? WHERE id = ?`,
+              )
+              .bind(
+                isTransientContainerAllocationError(error)
+                  ? "cache restore allocation exhausted"
+                  : "cache restore unavailable",
+                attemptId,
+              )
+              .run()
+              .pipe(Effect.as({ outcome: "cold" as const })),
+          ),
+        ),
         {
           ...taskOptions,
           timeout: "2 minutes",
@@ -107,10 +140,24 @@ export default class RepositoryRunWorkflow extends Cloudflare.Workflow<Repositor
           const token = yield* tokenBrokers
             .getByName("github-app")
             .repositoryToken(run.github_installation_id, run.github_repository_id);
-          return yield* sandbox.startRenovate({
-            repository: run.full_name,
-            token: token.token,
-          });
+          return yield* retryTransientContainerAllocation(
+            sandbox.startRenovate({
+              repository: run.full_name,
+              token: token.token,
+            }),
+          ).pipe(
+            Effect.tapError((error) =>
+              database
+                .prepare(`UPDATE attempts SET failure_detail = ? WHERE id = ?`)
+                .bind(
+                  isTransientContainerAllocationError(error)
+                    ? "container allocation exhausted"
+                    : "container start failed",
+                  attemptId,
+                )
+                .run(),
+            ),
+          );
         }).pipe(Effect.orDie),
         {
           ...taskOptions,
