@@ -5,6 +5,8 @@ import {
   CACHE_PROBE_ARCHIVE,
   CACHE_PROBE_MARKER,
   CACHE_PROBE_MAX_ARCHIVE_BYTES,
+  CACHE_PROBE_SNAPSHOT_FORMAT_VERSION,
+  CACHE_PROBE_SNAPSHOT_TTL_MS,
   CACHE_ROOT,
   CacheSnapshotTooLarge,
   makeCacheProbe,
@@ -183,46 +185,76 @@ describe("Repository Sandbox", () => {
     }),
   );
 
-  it.effect("persists snapshots and ignores missing or corrupt R2 objects", () =>
-    Effect.gen(function* () {
-      const objects = new Map<string, string>();
-      const restored: string[] = [];
-      const cache = {
-        createSnapshot: () =>
-          Effect.succeed({
+  it.effect(
+    "restores valid snapshots and ignores missing, corrupt, expired, or incompatible objects",
+    () =>
+      Effect.gen(function* () {
+        const objects = new Map<string, string>();
+        let nowMillis = 1_000;
+        const restored: string[] = [];
+        const cache = {
+          createSnapshot: () =>
+            Effect.succeed({
+              archiveBase64: "c3F1YXNoZnM=",
+              sizeBytes: 4096,
+            }),
+          readMarker: () => Effect.succeed("marker"),
+          restoreSnapshot: (snapshot: {
+            readonly archiveBase64: string;
+            readonly sizeBytes: number;
+          }) =>
+            Effect.sync(() => {
+              restored.push(snapshot.archiveBase64);
+            }),
+          writeMarker: () => Effect.void,
+        };
+        const persisted = makePersistedCacheProbe(
+          cache,
+          {
+            get: (key) => Effect.succeed(Option.fromUndefinedOr(objects.get(key))),
+            put: (key, value) =>
+              Effect.sync(() => {
+                objects.set(key, value);
+              }),
+          },
+          {
+            nowMillis: () => Effect.succeed(nowMillis),
+            ttlMs: CACHE_PROBE_SNAPSHOT_TTL_MS,
+          },
+        );
+
+        const created = yield* persisted.createSnapshot("cache/snapshot.json");
+        const stored = JSON.parse(objects.get("cache/snapshot.json") ?? "");
+        const restoredOutcome = yield* persisted.restoreSnapshot("cache/snapshot.json");
+        nowMillis = created.expiresAt;
+        const expiredOutcome = yield* persisted.restoreSnapshot("cache/snapshot.json");
+        const missingOutcome = yield* persisted.restoreSnapshot("cache/missing");
+        objects.set("cache/corrupt", "not json");
+        const corruptOutcome = yield* persisted.restoreSnapshot("cache/corrupt");
+        objects.set("cache/incompatible", JSON.stringify({ ...stored, version: 2 }));
+        const incompatibleOutcome = yield* persisted.restoreSnapshot("cache/incompatible");
+
+        assert.deepStrictEqual(created, {
+          createdAt: 1_000,
+          expiresAt: 1_000 + CACHE_PROBE_SNAPSHOT_TTL_MS,
+          sizeBytes: 4096,
+        });
+        assert.deepStrictEqual(stored, {
+          createdAt: created.createdAt,
+          expiresAt: created.expiresAt,
+          snapshot: {
             archiveBase64: "c3F1YXNoZnM=",
             sizeBytes: 4096,
-          }),
-        readMarker: () => Effect.succeed("marker"),
-        restoreSnapshot: (snapshot: {
-          readonly archiveBase64: string;
-          readonly sizeBytes: number;
-        }) =>
-          Effect.sync(() => {
-            restored.push(snapshot.archiveBase64);
-          }),
-        writeMarker: () => Effect.void,
-      };
-      const persisted = makePersistedCacheProbe(cache, {
-        get: (key) => Effect.succeed(Option.fromUndefinedOr(objects.get(key))),
-        put: (key, value) =>
-          Effect.sync(() => {
-            objects.set(key, value);
-          }),
-      });
-
-      const created = yield* persisted.createSnapshot("cache/snapshot.json");
-      const restoredOutcome = yield* persisted.restoreSnapshot("cache/snapshot.json");
-      const missingOutcome = yield* persisted.restoreSnapshot("cache/missing");
-      objects.set("cache/corrupt", "not json");
-      const corruptOutcome = yield* persisted.restoreSnapshot("cache/corrupt");
-
-      assert.deepStrictEqual(created, { sizeBytes: 4096 });
-      assert.strictEqual(restoredOutcome, "restored");
-      assert.strictEqual(missingOutcome, "cold");
-      assert.strictEqual(corruptOutcome, "cold");
-      assert.deepStrictEqual(restored, ["c3F1YXNoZnM="]);
-    }),
+          },
+          version: CACHE_PROBE_SNAPSHOT_FORMAT_VERSION,
+        });
+        assert.strictEqual(restoredOutcome, "restored");
+        assert.strictEqual(expiredOutcome, "cold");
+        assert.strictEqual(missingOutcome, "cold");
+        assert.strictEqual(corruptOutcome, "cold");
+        assert.strictEqual(incompatibleOutcome, "cold");
+        assert.deepStrictEqual(restored, ["c3F1YXNoZnM="]);
+      }),
   );
 
   it.effect("rejects cache archives that exceed the probe RPC limit", () =>

@@ -25,7 +25,12 @@ describe("Cache probe Workflow", () => {
         createCacheProbeSnapshot: (objectKey) =>
           Effect.sync(() => {
             snapshotObjectKey = objectKey;
-            return { outcome: "success" as const, sizeBytes: 4096 };
+            return {
+              createdAt: 1_000,
+              expiresAt: 2_000,
+              outcome: "success" as const,
+              sizeBytes: 4096,
+            };
           }),
         destroyRuntime: () =>
           Effect.sync(() => {
@@ -75,6 +80,8 @@ describe("Cache probe Workflow", () => {
       ]);
       assert.deepStrictEqual(destroyed, ["source", "destination"]);
       assert.strictEqual(result.outcome, "success");
+      assert.strictEqual(result.createdAt, 1_000);
+      assert.strictEqual(result.expiresAt, 2_000);
       assert.strictEqual(result.marker, result.restoredMarker);
       assert.strictEqual(result.snapshotObjectKey, cacheProbeObjectKey("workflow-instance-1"));
       assert.strictEqual(result.sourceCleanup, "destroyed");
