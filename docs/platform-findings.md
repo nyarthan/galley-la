@@ -1,0 +1,50 @@
+# Platform findings
+
+Empirical findings from the deployed Milestone 0 spike. These are constraints for later orchestration design, not assumptions.
+
+## Container capacity release is asynchronous
+
+Observed on 2026-07-31 with `NormalRenovateRuntime` configured as `standard-3` with `maxInstances: 1`:
+
+1. A repository Workflow completed successfully.
+2. Its logs were persisted to R2.
+3. `runtime.destroy()` resolved and the container monitor exited.
+4. A different repository-scoped Durable Object attempted to start a container roughly one second later.
+5. Cloudflare rejected the allocation with `There is no container instance that can be provided to this Durable Object, try again later`.
+6. A later fresh repository run succeeded without infrastructure changes.
+
+`destroy()` therefore confirms runtime teardown but does not imply that the Container Application's account-level instance slot is immediately reusable.
+
+### Required orchestration behavior
+
+- Treat Alchemy's `NoContainerInstanceError` and `ContainerRateLimitedError` as transient allocation failures.
+- Apply a bounded Effect `Schedule` with backoff and jitter around container allocation only.
+- Bound allocation retries by the Run Attempt's absolute deadline.
+- Do not interpret capacity backoff as a Renovate retry and do not create another Run Attempt for it.
+- Do not broadly retry process execution or arbitrary RPC failures; a lost response after process start may otherwise duplicate execution.
+- Preserve the final low-level allocation error for later Failure Category classification.
+
+## Background process control
+
+The deployed Sandbox supervisor supports the required restricted lifecycle through:
+
+- `POST /api/process/start`
+- `GET /api/process/{id}`
+- `GET /api/process/{id}/logs`
+- `DELETE /api/process/{id}`
+
+The Workflow has demonstrated `queued -> running -> complete`, durable polling, final log collection, timeout termination logic, and Renovate `43.279.0` execution.
+
+## Log durability
+
+Probe logs are written before runtime destruction to:
+
+```text
+probes/<workflow-instance-id>/renovate-version.json
+```
+
+The Workflow reports log persistence and runtime cleanup independently, so either can be degraded without replacing the Renovate process outcome.
+
+## Sandbox health endpoint
+
+Sandbox supervisor `0.12.4` reports readiness through `GET /api/ping`. It does not expose the previously assumed `/api/health` endpoint.

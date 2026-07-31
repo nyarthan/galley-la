@@ -6,6 +6,8 @@ Deliver a personal-account proof that runs Renovate against synthetic GitHub rep
 
 The first milestone is a vertical slice, not the complete scheduler: manually request one dry run for one repository and observe a durable result.
 
+Deployed observations that constrain this plan are recorded in [platform findings](./platform-findings.md).
+
 ## Guiding constraints
 
 - One Enabled Repository per Repository Run.
@@ -71,7 +73,9 @@ Record actual backup metadata, storage overhead, and timings. Confirm which Reno
 - Poll or stream logs incrementally.
 - enforce a short test deadline;
 - terminate the process and container;
-- determine which signals and platform metadata distinguish timeout, process failure, and OOM.
+- determine which signals and platform metadata distinguish timeout, process failure, and OOM;
+- account for the observed delay between `runtime.destroy()` resolving and Cloudflare making a Container Application instance slot reusable;
+- use bounded Effect backoff only for typed transient allocation failures, without retrying Renovate execution.
 
 ### Milestone 0 exit criteria
 
