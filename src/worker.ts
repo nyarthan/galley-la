@@ -54,6 +54,7 @@ export type RepositoryRunWorkflowClient = WorkflowClient<RepositoryRunInput>;
 export interface RunControl<R = never> {
   readonly cancel: (runId: string) => Effect.Effect<void, never, R>;
   readonly get: (runId: string) => Effect.Effect<unknown, never, R>;
+  readonly logs: (runId: string) => Effect.Effect<string | undefined, never, R>;
   readonly start: (
     githubRepositoryId: number,
   ) => Effect.Effect<
@@ -151,6 +152,20 @@ export const handleRequest = <RepositoryR = never>(
       return started === undefined
         ? yield* HttpServerResponse.json({ error: "repository_not_runnable" }, { status: 409 })
         : yield* HttpServerResponse.json(started, { status: 202 });
+    }
+
+    const runLogsMatch = url.pathname.match(/^\/runs\/([^/]+)\/logs$/u);
+    if (runLogsMatch) {
+      if (request.method !== "GET") return methodNotAllowed("GET");
+      if (!runs) {
+        return yield* HttpServerResponse.json({ error: "not_available" }, { status: 503 });
+      }
+      const logs = yield* runs.logs(runLogsMatch[1] ?? "");
+      return logs === undefined
+        ? yield* HttpServerResponse.json({ error: "not_found" }, { status: 404 })
+        : HttpServerResponse.text(logs, {
+            contentType: "application/json",
+          });
     }
 
     const cancelRunMatch = url.pathname.match(/^\/runs\/([^/]+)\/cancel$/u);
@@ -266,7 +281,7 @@ export default class Api extends Cloudflare.Worker<Api>()(
     const webhookEvents = yield* GitHubWebhookEvents;
     const webhookDeadLetterQueueName = yield* yield* webhookDeadLetters.queueName;
     const http = yield* HttpClient.HttpClient;
-    yield* Cloudflare.R2.ReadWriteBucket(Storage);
+    const bucket = yield* Cloudflare.R2.ReadWriteBucket(Storage);
 
     const configuredPrivateKey = environment["GITHUB_APP_PRIVATE_KEY"];
     const privateKey = Redacted.isRedacted(configuredPrivateKey)
@@ -452,6 +467,20 @@ export default class Api extends Cloudflare.Worker<Api>()(
                 }
                 return { run, workflow: workflowStatus };
               }),
+            logs: (runId) =>
+              Effect.gen(function* () {
+                const attempt = yield* database
+                  .prepare(
+                    `SELECT log_object_key FROM attempts
+                     WHERE run_id = ? AND log_object_key IS NOT NULL
+                     ORDER BY attempt_number DESC LIMIT 1`,
+                  )
+                  .bind(runId)
+                  .first<{ readonly log_object_key: string }>();
+                if (attempt === null) return undefined;
+                const object = yield* bucket.get(attempt.log_object_key);
+                return object === null ? undefined : yield* object.text();
+              }).pipe(Effect.catch(() => Effect.succeed(undefined))),
             start: (githubRepositoryId) =>
               Effect.gen(function* () {
                 const repository = yield* database

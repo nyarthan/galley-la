@@ -153,6 +153,7 @@ describe("API Worker", () => {
         {
           cancel: () => Effect.void,
           get: () => Effect.succeed(undefined),
+          logs: () => Effect.succeed(undefined),
           start: (repositoryId) =>
             Effect.succeed(
               repositoryId === 1318446157
