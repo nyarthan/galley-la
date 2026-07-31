@@ -17,7 +17,7 @@ pnpm check
 
 ## Infrastructure
 
-[Alchemy](https://alchemy.run/cloudflare/) is the source of truth for Cloudflare infrastructure. The stack currently declares the API Worker, its D1 control-plane database, and its R2 storage bucket.
+[Alchemy](https://alchemy.run/cloudflare/) is the source of truth for Cloudflare infrastructure. The stack currently declares the API Worker, its D1 control-plane database, its R2 storage bucket, and the scale-to-zero Renovate Container hosted by a repository Sandbox Durable Object.
 
 ```sh
 pnpm plan

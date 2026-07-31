@@ -27,17 +27,19 @@ readonly container
 readonly port=$(docker port "${container}" 3000/tcp | awk -F: '{ print $NF }')
 readonly base_url="http://127.0.0.1:${port}"
 
-for _ in {1..60}; do
-  if curl --fail --silent "${base_url}/api/health" >/dev/null; then
+for _ in {1..30}; do
+  if curl --fail --max-time 2 --silent "${base_url}/api/ping" >/dev/null; then
     break
   fi
-  sleep 1
+  sleep 0.5
 done
 
-curl --fail --silent "${base_url}/api/health" | grep --quiet '"status":"healthy"'
+curl --fail --max-time 5 --silent "${base_url}/api/ping" \
+  | grep --quiet '"status":"healthy"'
 
 readonly renovate_result=$(curl \
   --fail \
+  --max-time 35 \
   --silent \
   --header 'content-type: application/json' \
   --data '{"command":"renovate --version","timeoutMs":30000}' \
@@ -48,9 +50,10 @@ grep --quiet '43\.279\.0' <<<"${renovate_result}"
 
 readonly backup_tools_result=$(curl \
   --fail \
+  --max-time 35 \
   --silent \
   --header 'content-type: application/json' \
-  --data '{"command":"command -v mksquashfs squashfuse fuse-overlayfs s3fs","timeoutMs":30000}' \
+  --data '{"command":"for tool in mksquashfs squashfuse fuse-overlayfs s3fs; do command -v \"$tool\" || exit 1; done","timeoutMs":30000}' \
   "${base_url}/api/execute")
 
 grep --quiet '"success":true' <<<"${backup_tools_result}"
