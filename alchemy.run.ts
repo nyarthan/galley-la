@@ -5,6 +5,7 @@ import GitHubWebhookIngress from "./src/github-webhook-worker.ts";
 import {
   ApiHostname,
   Database,
+  GitHubWebhookDeadLetters,
   GitHubWebhookEvents,
   OperatorEmail,
   Storage,
@@ -20,6 +21,7 @@ export default Alchemy.Stack(
   Effect.gen(function* () {
     const database = yield* Database;
     const storage = yield* Storage;
+    const webhookDeadLetters = yield* GitHubWebhookDeadLetters;
     const webhookEvents = yield* GitHubWebhookEvents;
     const operatorPolicy = yield* Cloudflare.Access.Policy("OperatorPolicy", {
       decision: "allow",
@@ -41,6 +43,7 @@ export default Alchemy.Stack(
       apiUrl: api.url,
       databaseName: database.databaseName,
       storageBucketName: storage.bucketName,
+      webhookDeadLetterQueueName: webhookDeadLetters.queueName,
       webhookIngressUrl: webhookIngress.url,
       webhookQueueName: webhookEvents.queueName,
     };
