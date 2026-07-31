@@ -116,6 +116,11 @@ export default class RepositoryRunWorkflow extends Cloudflare.Workflow<Repositor
         },
       );
 
+      // Sandbox can briefly hold the process registry lock while a newly
+      // started command attaches its output stream. Avoid racing the first
+      // status request with that startup path.
+      yield* Cloudflare.Workflows.sleep("wait-before-first-renovate-status", "10 seconds");
+
       let status: RestrictedProcessStatus | undefined;
       let timedOut = false;
       for (let attempt = 1; attempt <= REPOSITORY_RUN_POLL_ATTEMPTS; attempt += 1) {

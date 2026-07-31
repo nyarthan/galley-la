@@ -407,15 +407,51 @@ export default class Api extends Cloudflare.Worker<Api>()(
                 .pipe(Effect.asVoid);
             },
             get: (runId) =>
-              database
-                .prepare(
-                  `SELECT r.*, a.id AS attempt_id, a.status AS attempt_status,
-                        a.exit_code, a.failure_category, a.log_object_key
-                 FROM runs r LEFT JOIN attempts a ON a.run_id = r.id
-                 WHERE r.id = ? ORDER BY a.attempt_number DESC LIMIT 1`,
-                )
-                .bind(runId)
-                .first(),
+              Effect.gen(function* () {
+                const run = yield* database
+                  .prepare(
+                    `SELECT r.*, a.id AS attempt_id, a.status AS attempt_status,
+                          a.exit_code, a.failure_category, a.log_object_key
+                   FROM runs r LEFT JOIN attempts a ON a.run_id = r.id
+                   WHERE r.id = ? ORDER BY a.attempt_number DESC LIMIT 1`,
+                  )
+                  .bind(runId)
+                  .first();
+                const workflow = yield* database
+                  .prepare(
+                    `SELECT workflow_instance_id FROM workflow_instances
+                     WHERE run_id = ?`,
+                  )
+                  .bind(runId)
+                  .first<{ readonly workflow_instance_id: string }>();
+                if (workflow === null) return { run, workflow: null };
+                const instance = yield* repositoryRuns.get(workflow.workflow_instance_id);
+                const workflowStatus = yield* instance.status();
+                if (
+                  typeof workflowStatus === "object" &&
+                  workflowStatus !== null &&
+                  "status" in workflowStatus &&
+                  (workflowStatus.status === "errored" || workflowStatus.status === "terminated")
+                ) {
+                  const now = new Date().toISOString();
+                  yield* database.batch([
+                    database
+                      .prepare(
+                        `UPDATE runs SET status = 'failed', finished_at = ?
+                         WHERE id = ? AND status IN ('pending', 'running')`,
+                      )
+                      .bind(now, runId),
+                    database
+                      .prepare(
+                        `UPDATE attempts SET status = 'failed', finished_at = ?,
+                           failure_category = 'orchestration_failure'
+                         WHERE run_id = ? AND status IN ('pending', 'running')`,
+                      )
+                      .bind(now, runId),
+                  ]);
+                }
+                return { run, workflow: workflowStatus };
+              }),
             start: (githubRepositoryId) =>
               Effect.gen(function* () {
                 const repository = yield* database
