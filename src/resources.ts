@@ -12,3 +12,4 @@ export const Storage = Cloudflare.R2.Bucket("Storage");
 
 export const GitHubWebhookEvents = Cloudflare.Queues.Queue("GitHubWebhookEvents");
 export const GitHubWebhookDeadLetters = Cloudflare.Queues.Queue("GitHubWebhookDeadLetters");
+export const GitHubRunTriggers = Cloudflare.Queues.Queue("GitHubRunTriggers");

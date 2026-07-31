@@ -17,7 +17,12 @@ import {
   shouldReconcileGitHubEvent,
 } from "./github-reconciliation.ts";
 import { makeGitHubReconciliationStore } from "./github-store.ts";
-import { acceleratedRepositoryId, GITHUB_RUN_ACCELERATION_DELAY_MS } from "./github-run-events.ts";
+import {
+  DEPENDENCY_DASHBOARD_DISPATCH_DELAY_SECONDS,
+  type DependencyDashboardRunTrigger,
+  GITHUB_RUN_ACCELERATION_DELAY_MS,
+  githubRunAcceleration,
+} from "./github-run-events.ts";
 import type { GitHubWebhookQueueMessage } from "./github-webhook.ts";
 import RenovateProbeWorkflow, { RenovateProbeInput } from "./renovate-probe-workflow.ts";
 import RepositoryRunWorkflow, { RepositoryRunInput } from "./repository-run-workflow.ts";
@@ -28,6 +33,7 @@ import {
 import {
   ApiHostname,
   Database,
+  GitHubRunTriggers,
   GitHubWebhookDeadLetters,
   GitHubWebhookEvents,
   Storage,
@@ -282,6 +288,8 @@ export default class Api extends Cloudflare.Worker<Api>()(
     const timeoutProbes = yield* TimeoutProbeWorkflow;
     const environment = yield* Cloudflare.Workers.WorkerEnvironment;
     const database = yield* Cloudflare.D1.QueryDatabase(Database);
+    const runTriggerQueue = yield* GitHubRunTriggers;
+    const runTriggers = yield* Cloudflare.Queues.WriteQueue(GitHubRunTriggers);
     const webhookDeadLetters = yield* GitHubWebhookDeadLetters;
     const webhookEvents = yield* GitHubWebhookEvents;
     const webhookDeadLetterQueueName = yield* yield* webhookDeadLetters.queueName;
@@ -435,6 +443,95 @@ export default class Api extends Cloudflare.Worker<Api>()(
       }),
     );
 
+    yield* Cloudflare.Queues.consumeQueueMessages<DependencyDashboardRunTrigger>(
+      runTriggerQueue,
+      {
+        batchSize: 1,
+        deadLetterQueue: webhookDeadLetterQueueName,
+        maxConcurrency: 1,
+        maxRetries: 5,
+        retryDelay: "30 seconds",
+      },
+      (messages) =>
+        Stream.runForEach(messages, ({ body }) =>
+          Effect.gen(function* () {
+            const existing = yield* database
+              .prepare(`SELECT id FROM runs WHERE idempotency_key = ?`)
+              .bind(`dependency-dashboard:${body.deliveryId}`)
+              .first();
+            if (existing !== null) return;
+
+            const repository = yield* database
+              .prepare(
+                `SELECT schedule_interval_minutes FROM repositories p
+                 WHERE github_repository_id = ? AND enabled = 1
+                   AND is_archived = 0`,
+              )
+              .bind(body.repositoryId)
+              .first<{ readonly schedule_interval_minutes: number }>();
+            if (repository === null) return;
+            const active = yield* database
+              .prepare(
+                `SELECT id FROM runs WHERE github_repository_id = ?
+                 AND status IN ('pending', 'running')`,
+              )
+              .bind(body.repositoryId)
+              .first();
+            const nowMillis = yield* Clock.currentTimeMillis;
+            const now = new Date(nowMillis).toISOString();
+            if (active !== null) {
+              yield* database
+                .prepare(
+                  `UPDATE repositories SET next_run_at = ?, updated_at = ?
+                   WHERE github_repository_id = ?`,
+                )
+                .bind(now, now, body.repositoryId)
+                .run();
+              return;
+            }
+
+            const runId = crypto.randomUUID();
+            const nextRunAt = new Date(
+              nowMillis + repository.schedule_interval_minutes * 60 * 1_000,
+            ).toISOString();
+            yield* database.batch([
+              database
+                .prepare(
+                  `INSERT INTO runs
+                    (id, github_repository_id, trigger, dry_run, status,
+                     idempotency_key, requested_at)
+                   VALUES (?, ?, 'scheduled', 0, 'pending', ?, ?)`,
+                )
+                .bind(runId, body.repositoryId, `dependency-dashboard:${body.deliveryId}`, now),
+              database
+                .prepare(
+                  `UPDATE repositories SET next_run_at = ?, updated_at = ?
+                   WHERE github_repository_id = ?`,
+                )
+                .bind(nextRunAt, now, body.repositoryId),
+            ]);
+            const started = yield* Effect.exit(
+              repositoryRuns.create({
+                params: { runId },
+                retention: {
+                  errorRetention: "30 days",
+                  successRetention: "7 days",
+                },
+              }),
+            );
+            if (started._tag === "Failure") {
+              yield* database
+                .prepare(
+                  `UPDATE runs SET status = 'failed', finished_at = ?
+                   WHERE id = ? AND status = 'pending'`,
+                )
+                .bind(now, runId)
+                .run();
+            }
+          }),
+        ),
+    );
+
     yield* Cloudflare.Queues.consumeQueueMessages<GitHubWebhookQueueMessage>(
       webhookEvents,
       {
@@ -487,28 +584,43 @@ export default class Api extends Cloudflare.Worker<Api>()(
             }
             const payloadText = yield* payloadObject.text();
             const payload = yield* Effect.try(() => JSON.parse(payloadText));
-            const acceleratedRepository = acceleratedRepositoryId(
+            const acceleration = githubRunAcceleration(
               delivery.event_name,
               delivery.action,
               payload,
             );
-            if (acceleratedRepository !== undefined) {
-              const nextRunAt = new Date(
-                nowMillis + GITHUB_RUN_ACCELERATION_DELAY_MS,
-              ).toISOString();
-              yield* database
-                .prepare(
-                  `UPDATE repositories SET
-                     next_run_at = CASE
-                       WHEN next_run_at IS NULL OR next_run_at > ? THEN ?
-                       ELSE next_run_at
-                     END,
-                     updated_at = ?
-                   WHERE github_repository_id = ? AND enabled = 1
-                     AND is_archived = 0`,
-                )
-                .bind(nextRunAt, nextRunAt, now, acceleratedRepository)
-                .run();
+            if (acceleration !== undefined) {
+              if (acceleration.mode === "dependency-dashboard") {
+                const rawQueue = yield* runTriggers.raw;
+                yield* Effect.tryPromise(() =>
+                  rawQueue.send(
+                    {
+                      deliveryId: delivery.delivery_id,
+                      repositoryId: acceleration.repositoryId,
+                    } satisfies DependencyDashboardRunTrigger,
+                    {
+                      delaySeconds: DEPENDENCY_DASHBOARD_DISPATCH_DELAY_SECONDS,
+                    },
+                  ),
+                );
+              } else {
+                const nextRunAt = new Date(
+                  nowMillis + GITHUB_RUN_ACCELERATION_DELAY_MS,
+                ).toISOString();
+                yield* database
+                  .prepare(
+                    `UPDATE repositories SET
+                       next_run_at = CASE
+                         WHEN next_run_at IS NULL OR next_run_at > ? THEN ?
+                         ELSE next_run_at
+                       END,
+                       updated_at = ?
+                     WHERE github_repository_id = ? AND enabled = 1
+                       AND is_archived = 0`,
+                  )
+                  .bind(nextRunAt, nextRunAt, now, acceleration.repositoryId)
+                  .run();
+              }
               yield* database
                 .prepare(
                   `UPDATE github_webhook_deliveries
@@ -726,6 +838,7 @@ export default class Api extends Cloudflare.Worker<Api>()(
     Effect.provide([
       Cloudflare.D1.QueryDatabaseBinding,
       Cloudflare.Queues.EventSourceLive,
+      Cloudflare.Queues.WriteQueueBinding,
       Cloudflare.Workers.CronEventSourceLive,
       Cloudflare.R2.ReadWriteBucketBinding,
       FetchHttpClient.layer,
