@@ -22,6 +22,8 @@ const probeWorkflow: ProbeWorkflowClient = {
       status: () =>
         Effect.succeed({
           output: {
+            outcome: "success",
+            processId: "process-1",
             renovateVersion: "43.279.0",
             repositoryId: "github-repository-123",
           },
@@ -96,6 +98,8 @@ describe("API Worker", () => {
       assert.strictEqual(response.status, 200);
       assert.deepStrictEqual(body, {
         output: {
+          outcome: "success",
+          processId: "process-1",
           renovateVersion: "43.279.0",
           repositoryId: "github-repository-123",
         },
