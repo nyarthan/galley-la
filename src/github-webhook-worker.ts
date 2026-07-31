@@ -10,12 +10,15 @@ export default class GitHubWebhookIngress extends Cloudflare.Worker<GitHubWebhoo
   "GitHubWebhookIngress",
   {
     domain: GitHubWebhookHostname,
+    env: {
+      GITHUB_WEBHOOK_SECRET: Config.redacted("GITHUB_WEBHOOK_SECRET"),
+    },
     main: import.meta.url,
     subdomain: { enabled: false, previewsEnabled: false },
     url: false,
   },
   Effect.gen(function* () {
-    const webhookSecret = yield* Config.redacted("GITHUB_WEBHOOK_SECRET");
+    const environment = yield* Cloudflare.Workers.WorkerEnvironment;
     const database = yield* Cloudflare.D1.QueryDatabase(Database);
     const bucket = yield* Cloudflare.R2.ReadWriteBucket(Storage);
     const queue = yield* Cloudflare.Queues.WriteQueue(GitHubWebhookEvents);
@@ -41,7 +44,11 @@ export default class GitHubWebhookIngress extends Cloudflare.Worker<GitHubWebhoo
     return {
       fetch: Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
-        return yield* handleGitHubWebhook(request, Redacted.value(webhookSecret), {
+        const configuredSecret = environment["GITHUB_WEBHOOK_SECRET"];
+        const webhookSecret = Redacted.isRedacted(configuredSecret)
+          ? String(Redacted.value(configuredSecret))
+          : String(configuredSecret);
+        return yield* handleGitHubWebhook(request, webhookSecret, {
           enqueue: (message) => queue.send(message),
           persistDelivery,
           putPayload: (objectKey, body) => bucket.put(objectKey, body),
