@@ -1,5 +1,6 @@
 .*.md
 .alchemy/
+.DS_Store
 .env
 .env.*
 .secrets/
