@@ -5,7 +5,7 @@ Galley-La schedules and isolates self-hosted Renovate work for repositories conn
 ## Language
 
 **Enabled Repository**:
-A GitHub repository selected to receive scheduled Renovate updates from Galley-La.
+A non-archived GitHub repository included in an active Galley-La GitHub App installation. Adding a repository to the installation enables it automatically; removing it or suspending/removing the installation disables it.
 _Avoid_: Project, target
 
 **Repository Run**:

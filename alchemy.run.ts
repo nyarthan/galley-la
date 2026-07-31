@@ -1,8 +1,15 @@
 import * as Alchemy from "alchemy";
 import * as Cloudflare from "alchemy/Cloudflare";
 import * as Effect from "effect/Effect";
+import GitHubWebhookIngress from "./src/github-webhook-worker.ts";
+import {
+  ApiHostname,
+  Database,
+  GitHubWebhookEvents,
+  OperatorEmail,
+  Storage,
+} from "./src/resources.ts";
 import Api from "./src/worker.ts";
-import { ApiHostname, Database, OperatorEmail, Storage } from "./src/resources.ts";
 
 export default Alchemy.Stack(
   "GalleyLa",
@@ -13,6 +20,7 @@ export default Alchemy.Stack(
   Effect.gen(function* () {
     const database = yield* Database;
     const storage = yield* Storage;
+    const webhookEvents = yield* GitHubWebhookEvents;
     const operatorPolicy = yield* Cloudflare.Access.Policy("OperatorPolicy", {
       decision: "allow",
       include: [{ email: { email: OperatorEmail } }],
@@ -26,12 +34,15 @@ export default Alchemy.Stack(
       type: "self_hosted",
     });
     const api = yield* Api;
+    const webhookIngress = yield* GitHubWebhookIngress;
 
     return {
       accessApplicationId: accessApplication.applicationId,
       apiUrl: api.url,
       databaseName: database.databaseName,
       storageBucketName: storage.bucketName,
+      webhookIngressUrl: webhookIngress.url,
+      webhookQueueName: webhookEvents.queueName,
     };
   }),
 );

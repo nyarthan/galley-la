@@ -16,22 +16,24 @@ const prepareDatabase = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const sql = yield* SqliteClient.SqliteClient;
-  const migration = yield* fileSystem.readFileString(
-    path.resolve("migrations", "0001_initial.sql"),
-  );
-  const statements = migration
-    .split(";")
-    .map((statement) => statement.trim())
-    .filter((statement) => statement.length > 0);
+  const migrationFiles = ["0001_initial.sql", "0002_github_control_plane.sql"];
 
-  yield* Effect.forEach(statements, (statement) => sql.unsafe(statement), {
-    discard: true,
-  });
+  for (const migrationFile of migrationFiles) {
+    const migration = yield* fileSystem.readFileString(path.resolve("migrations", migrationFile));
+    const statements = migration
+      .split(";")
+      .map((statement) => statement.trim())
+      .filter((statement) => statement.length > 0);
+
+    yield* Effect.forEach(statements, (statement) => sql.unsafe(statement), {
+      discard: true,
+    });
+  }
 
   return sql;
 });
 
-describe("initial D1 migration", () => {
+describe("D1 migrations", () => {
   it.effect("creates the control-plane tables", () =>
     Effect.gen(function* () {
       const sql = yield* prepareDatabase;
@@ -42,9 +44,37 @@ describe("initial D1 migration", () => {
 
       assert.deepStrictEqual(
         tables.map(({ name }) => name),
-        ["attempts", "repositories", "runs", "workflow_instances"],
+        [
+          "attempts",
+          "github_installations",
+          "github_webhook_deliveries",
+          "repositories",
+          "runs",
+          "workflow_instances",
+        ],
       );
       assert.deepStrictEqual(foreignKeyViolations, []);
+    }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect("deduplicates GitHub webhook deliveries", () =>
+    Effect.gen(function* () {
+      const sql = yield* prepareDatabase;
+
+      yield* sql`
+        INSERT INTO github_webhook_deliveries
+          (delivery_id, event_name, payload_object_key, status)
+        VALUES
+          (${"delivery-1"}, ${"installation"}, ${"github-webhooks/delivery-1.json"}, ${"queued"})
+      `;
+      const duplicate = yield* Effect.exit(sql`
+        INSERT INTO github_webhook_deliveries
+          (delivery_id, event_name, payload_object_key, status)
+        VALUES
+          (${"delivery-1"}, ${"installation"}, ${"github-webhooks/delivery-1-copy.json"}, ${"queued"})
+      `);
+
+      assert.isTrue(Exit.isFailure(duplicate));
     }).pipe(Effect.provide(TestLayer)),
   );
 
