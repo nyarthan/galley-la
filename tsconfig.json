@@ -6,7 +6,9 @@
     "@nyarthan/tsconfig/emit/no-emit"
   ],
   "compilerOptions": {
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "types": ["node", "@cloudflare/workers-types"],
+    "allowImportingTsExtensions": true
   },
   "include": ["alchemy.run.ts", "src/**/*.ts", "test/**/*.ts"]
 }

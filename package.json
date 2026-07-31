@@ -20,6 +20,9 @@
     "effect": "4.0.0-beta.101"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "5.20260723.1",
+    "@effect/sql-sqlite-node": "4.0.0-beta.101",
+    "@effect/vitest": "4.0.0-beta.101",
     "@nyarthan/tsconfig": "0.2.0",
     "@types/node": "26.1.1",
     "oxfmt": "0.60.0",
