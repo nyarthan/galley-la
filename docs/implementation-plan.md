@@ -135,7 +135,7 @@ Do not retry yet. Preserve enough evidence to design retries from observed failu
 - Return the run ID and Workflow instance ID.
 - Add a status endpoint that returns metadata and a short-lived or proxied log response.
 
-For the personal proof, a Cloudflare Access service token is preferable to inventing application-level API-key storage. Confirm this choice before implementation.
+For the personal proof, Cloudflare Access protects the custom Worker hostname before requests reach the application. The initial manual policy allows the operator's exact email identity; add a separately managed Access service token when machine-to-machine automation is introduced.
 
 ### Milestone 1 exit criteria
 
@@ -240,14 +240,13 @@ Exit criterion: Renovate creates or updates a dependency PR in a synthetic repos
 
 These do not block Milestone 0, but should be resolved before their milestone:
 
-1. Manual API authentication: Cloudflare Access service token or an application-managed secret.
-2. Initial schedule and timezone, plus whether repositories can override cadence.
-3. Maximum global concurrency and per-installation GitHub API throttling.
-4. Log and Cache Snapshot retention periods.
-5. Whether the shared private Renovate config repository is required in the personal proof.
-6. Notification channel for the personal proof and later company deployment.
-7. Exact global `allowedCommands`; derive these from concrete synthetic scenarios rather than broad placeholders.
-8. Deployment automation and Cloudflare credential strategy after the initial local Alchemy deployment.
+1. Initial schedule and timezone, plus whether repositories can override cadence.
+2. Maximum global concurrency and per-installation GitHub API throttling.
+3. Log and Cache Snapshot retention periods.
+4. Whether the shared private Renovate config repository is required in the personal proof.
+5. Notification channel for the personal proof and later company deployment.
+6. Exact global `allowedCommands`; derive these from concrete synthetic scenarios rather than broad placeholders.
+7. Deployment automation and Cloudflare credential strategy after the initial local Alchemy deployment.
 
 ## Recommended first implementation slice
 

@@ -17,7 +17,7 @@ pnpm check
 
 ## Infrastructure
 
-[Alchemy](https://alchemy.run/cloudflare/) is the source of truth for Cloudflare infrastructure. The stack currently declares the API Worker, its D1 control-plane database, its R2 storage bucket, and the scale-to-zero Renovate Container hosted by a repository Sandbox Durable Object.
+[Alchemy](https://alchemy.run/cloudflare/) is the source of truth for Cloudflare infrastructure. The stack currently declares the API Worker, its D1 control-plane database, its R2 storage bucket, the repository probe Workflow, and the scale-to-zero Renovate Container hosted by a repository Sandbox Durable Object. Cloudflare Access protects the custom Worker hostname and only permits the configured operator identity.
 
 ```sh
 pnpm plan
@@ -25,11 +25,13 @@ pnpm deploy
 pnpm destroy
 ```
 
-After deployment, the `apiUrl` stack output exposes the liveness endpoint:
+The Worker is available only at `https://galley-la.morgenstern.space`; its `workers.dev` and preview URLs are disabled to prevent bypassing Cloudflare Access. After authenticating as the configured operator, the API exposes:
 
-```sh
-curl "$API_URL/health"
-```
+- `GET /health`
+- `POST /platform/probes` with `{ "repositoryId": "<stable-id>" }`
+- `GET /platform/probes/<workflow-instance-id>`
+
+The probe endpoint currently treats `repositoryId` as the stable name of an isolated Sandbox Durable Object. It runs only `renovate --version`; it does not yet accept repository URLs or credentials.
 
 ## Renovate runtime
 
