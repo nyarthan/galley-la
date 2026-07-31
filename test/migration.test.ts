@@ -16,7 +16,11 @@ const prepareDatabase = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const sql = yield* SqliteClient.SqliteClient;
-  const migrationFiles = ["0001_initial.sql", "0002_github_control_plane.sql"];
+  const migrationFiles = [
+    "0001_initial.sql",
+    "0002_github_control_plane.sql",
+    "0003_repository_scheduling.sql",
+  ];
 
   for (const migrationFile of migrationFiles) {
     const migration = yield* fileSystem.readFileString(path.resolve("migrations", migrationFile));

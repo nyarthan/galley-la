@@ -21,6 +21,10 @@ import type { GitHubWebhookQueueMessage } from "./github-webhook.ts";
 import RenovateProbeWorkflow, { RenovateProbeInput } from "./renovate-probe-workflow.ts";
 import RepositoryRunWorkflow, { RepositoryRunInput } from "./repository-run-workflow.ts";
 import {
+  dispatchScheduledRepositoryRuns,
+  REPOSITORY_DISPATCH_CRON,
+} from "./repository-scheduler.ts";
+import {
   ApiHostname,
   Database,
   GitHubWebhookDeadLetters,
@@ -290,6 +294,93 @@ export default class Api extends Cloudflare.Worker<Api>()(
     const github = makeGitHubApi(makeGitHubApiTransport(http), privateKey);
     const githubStore = makeGitHubReconciliationStore(database);
 
+    yield* Cloudflare.Workers.cron(REPOSITORY_DISPATCH_CRON, (controller) =>
+      dispatchScheduledRepositoryRuns(
+        controller.scheduledTime,
+        {
+          claimDue: (scheduledTime, limit) =>
+            Effect.gen(function* () {
+              const due = yield* database
+                .prepare(
+                  `SELECT github_repository_id, schedule_interval_minutes
+                   FROM repositories p
+                   WHERE enabled = 1 AND is_archived = 0
+                     AND next_run_at IS NOT NULL AND next_run_at <= ?
+                     AND NOT EXISTS (
+                       SELECT 1 FROM runs r
+                       WHERE r.github_repository_id = p.github_repository_id
+                         AND r.status IN ('pending', 'running')
+                     )
+                   ORDER BY next_run_at, github_repository_id LIMIT ?`,
+                )
+                .bind(new Date(scheduledTime).toISOString(), limit)
+                .all<{
+                  readonly github_repository_id: number;
+                  readonly schedule_interval_minutes: number;
+                }>();
+              return yield* Effect.forEach(due.results, (repository) => {
+                const runId = crypto.randomUUID();
+                const nextRunAt = new Date(
+                  scheduledTime + repository.schedule_interval_minutes * 60 * 1_000,
+                ).toISOString();
+                return database
+                  .batch([
+                    database
+                      .prepare(
+                        `INSERT INTO runs
+                          (id, github_repository_id, trigger, dry_run, status,
+                           idempotency_key, requested_at)
+                         VALUES (?, ?, 'scheduled', 0, 'pending', ?, ?)`,
+                      )
+                      .bind(
+                        runId,
+                        repository.github_repository_id,
+                        `scheduled:${repository.github_repository_id}:${scheduledTime}`,
+                        new Date(scheduledTime).toISOString(),
+                      ),
+                    database
+                      .prepare(
+                        `UPDATE repositories SET next_run_at = ?,
+                           last_scheduled_at = ?, updated_at = ?
+                         WHERE github_repository_id = ?`,
+                      )
+                      .bind(
+                        nextRunAt,
+                        new Date(scheduledTime).toISOString(),
+                        new Date(scheduledTime).toISOString(),
+                        repository.github_repository_id,
+                      ),
+                  ])
+                  .pipe(
+                    Effect.as({
+                      githubRepositoryId: repository.github_repository_id,
+                      runId,
+                    }),
+                  );
+              });
+            }),
+          failDispatch: (runId, finishedAt) =>
+            database
+              .prepare(
+                `UPDATE runs SET status = 'failed', finished_at = ?
+                 WHERE id = ? AND status = 'pending'`,
+              )
+              .bind(finishedAt, runId)
+              .run(),
+        },
+        {
+          start: (runId) =>
+            repositoryRuns.create({
+              params: { runId },
+              retention: {
+                errorRetention: "30 days",
+                successRetention: "7 days",
+              },
+            }),
+        },
+      ),
+    );
+
     yield* Cloudflare.Queues.consumeQueueMessages<GitHubWebhookQueueMessage>(
       webhookEvents,
       {
@@ -395,7 +486,11 @@ export default class Api extends Cloudflare.Worker<Api>()(
                         owner, name, full_name AS fullName,
                         default_branch AS defaultBranch,
                         enabled, is_private AS isPrivate,
-                        is_archived AS isArchived, updated_at AS updatedAt
+                        is_archived AS isArchived,
+                        schedule_interval_minutes AS scheduleIntervalMinutes,
+                        next_run_at AS nextRunAt,
+                        last_scheduled_at AS lastScheduledAt,
+                        updated_at AS updatedAt
                  FROM repositories ORDER BY owner, name`,
                 )
                 .all()
@@ -533,6 +628,7 @@ export default class Api extends Cloudflare.Worker<Api>()(
     Effect.provide([
       Cloudflare.D1.QueryDatabaseBinding,
       Cloudflare.Queues.EventSourceLive,
+      Cloudflare.Workers.CronEventSourceLive,
       Cloudflare.R2.ReadWriteBucketBinding,
       FetchHttpClient.layer,
     ]),

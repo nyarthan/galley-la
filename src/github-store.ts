@@ -78,8 +78,8 @@ export const makeGitHubReconciliationStore = (database: Cloudflare.D1.QueryDatab
             `INSERT INTO repositories
               (github_repository_id, github_installation_id, owner, name,
                enabled, full_name, default_branch, is_private, is_archived,
-               removed_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+               removed_at, next_run_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
              ON CONFLICT (github_repository_id) DO UPDATE SET
                github_installation_id = excluded.github_installation_id,
                owner = excluded.owner,
@@ -102,6 +102,7 @@ export const makeGitHubReconciliationStore = (database: Cloudflare.D1.QueryDatab
             repository.defaultBranch,
             repository.private ? 1 : 0,
             repository.archived ? 1 : 0,
+            new Date(Date.parse(reconciledAt) + 60 * 60 * 1_000).toISOString(),
             reconciledAt,
           ),
       ),
