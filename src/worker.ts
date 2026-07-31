@@ -1,7 +1,9 @@
 import * as Cloudflare from "alchemy/Cloudflare";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import * as HttpServerRequest from "effect/unstable/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/unstable/http/HttpServerResponse";
+import CacheProbeWorkflow, { CacheProbeInput } from "./cache-probe-workflow.ts";
 import RenovateProbeWorkflow, { RenovateProbeInput } from "./renovate-probe-workflow.ts";
 import { ApiHostname, Database, Storage } from "./resources.ts";
 
@@ -10,9 +12,9 @@ interface ProbeWorkflowInstance {
   readonly status: () => Effect.Effect<unknown>;
 }
 
-export interface ProbeWorkflowClient {
+interface WorkflowClient<Input> {
   readonly create: (options: {
-    readonly params: RenovateProbeInput;
+    readonly params: Input;
     readonly retention: {
       readonly errorRetention: string;
       readonly successRetention: string;
@@ -21,14 +23,21 @@ export interface ProbeWorkflowClient {
   readonly get: (instanceId: string) => Effect.Effect<ProbeWorkflowInstance>;
 }
 
+export type ProbeWorkflowClient = WorkflowClient<RenovateProbeInput>;
+export type CacheProbeWorkflowClient = WorkflowClient<CacheProbeInput>;
+
 const methodNotAllowed = (allow: string) =>
   HttpServerResponse.empty({
     headers: { allow },
     status: 405,
   });
 
-const startProbe = (request: HttpServerRequest.HttpServerRequest, workflow: ProbeWorkflowClient) =>
-  HttpServerRequest.schemaBodyJson(RenovateProbeInput).pipe(
+const startWorkflow = <Input, RD>(
+  request: HttpServerRequest.HttpServerRequest,
+  workflow: WorkflowClient<Input>,
+  schema: Schema.ConstraintDecoder<Input, RD>,
+) =>
+  HttpServerRequest.schemaBodyJson(schema).pipe(
     Effect.provideService(HttpServerRequest.HttpServerRequest, request),
     Effect.matchEffect({
       onFailure: () => HttpServerResponse.json({ error: "invalid_request" }, { status: 400 }),
@@ -49,9 +58,20 @@ const startProbe = (request: HttpServerRequest.HttpServerRequest, workflow: Prob
     }),
   );
 
+const workflowStatus = <Input>(instanceId: string, workflow: WorkflowClient<Input>) =>
+  Effect.gen(function* () {
+    if (instanceId.length === 0 || instanceId.includes("/")) {
+      return yield* HttpServerResponse.json({ error: "not_found" }, { status: 404 });
+    }
+
+    const instance = yield* workflow.get(instanceId);
+    return yield* HttpServerResponse.json(yield* instance.status());
+  });
+
 export const handleRequest = (
   request: HttpServerRequest.HttpServerRequest,
   workflow?: ProbeWorkflowClient,
+  cacheWorkflow?: CacheProbeWorkflowClient,
 ) =>
   Effect.gen(function* () {
     const url = new URL(request.url, "https://galley-la.internal");
@@ -75,7 +95,18 @@ export const handleRequest = (
         return yield* HttpServerResponse.json({ error: "not_available" }, { status: 503 });
       }
 
-      return yield* startProbe(request, workflow);
+      return yield* startWorkflow(request, workflow, RenovateProbeInput);
+    }
+
+    if (url.pathname === "/platform/cache-probes") {
+      if (request.method !== "POST") {
+        return methodNotAllowed("POST");
+      }
+      if (!cacheWorkflow) {
+        return yield* HttpServerResponse.json({ error: "not_available" }, { status: 503 });
+      }
+
+      return yield* startWorkflow(request, cacheWorkflow, CacheProbeInput);
     }
 
     const probePrefix = "/platform/probes/";
@@ -87,14 +118,19 @@ export const handleRequest = (
         return yield* HttpServerResponse.json({ error: "not_available" }, { status: 503 });
       }
 
-      const instanceId = url.pathname.slice(probePrefix.length);
-      if (instanceId.length === 0 || instanceId.includes("/")) {
-        return yield* HttpServerResponse.json({ error: "not_found" }, { status: 404 });
+      return yield* workflowStatus(url.pathname.slice(probePrefix.length), workflow);
+    }
+
+    const cacheProbePrefix = "/platform/cache-probes/";
+    if (url.pathname.startsWith(cacheProbePrefix)) {
+      if (request.method !== "GET") {
+        return methodNotAllowed("GET");
+      }
+      if (!cacheWorkflow) {
+        return yield* HttpServerResponse.json({ error: "not_available" }, { status: 503 });
       }
 
-      const instance = yield* workflow.get(instanceId);
-      const status = yield* instance.status();
-      return yield* HttpServerResponse.json(status);
+      return yield* workflowStatus(url.pathname.slice(cacheProbePrefix.length), cacheWorkflow);
     }
 
     return yield* HttpServerResponse.json({ error: "not_found" }, { status: 404 });
@@ -109,6 +145,7 @@ export default class Api extends Cloudflare.Worker<Api>()(
     url: false,
   },
   Effect.gen(function* () {
+    const cacheProbes = yield* CacheProbeWorkflow;
     const probes = yield* RenovateProbeWorkflow;
     yield* Cloudflare.D1.QueryDatabase(Database);
     yield* Cloudflare.R2.ReadWriteBucket(Storage);
@@ -116,7 +153,7 @@ export default class Api extends Cloudflare.Worker<Api>()(
     return {
       fetch: Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
-        return yield* handleRequest(request, probes);
+        return yield* handleRequest(request, probes, cacheProbes);
       }),
     };
   }).pipe(
