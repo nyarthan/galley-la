@@ -63,7 +63,9 @@ A second real run restored the repository Cache Snapshot, completed successfully
 
 ## Scheduled dispatch
 
-The API Worker has a Cloudflare Cron Trigger every 15 minutes. Each fire atomically claims due Enabled Repositories without an active run, advances `next_run_at` from the scheduled fire time, and starts a Repository Run Workflow. Schedule advancement is independent of run success, preventing a failing repository from remaining continuously due. The current dispatcher limit is one repository per fire because the Container Application currently permits one concurrent instance.
+The API Worker has a Cloudflare Cron Trigger every minute. Each fire atomically claims at most one due Enabled Repository when no global run is active, advances `next_run_at` from the scheduled fire time, and starts a Repository Run Workflow. Schedule advancement is independent of run success, preventing a failing repository from remaining continuously due. D1 also enforces one globally active run to match the Container Application's current single-instance capacity.
+
+Newly discovered repositories receive deterministic minute offsets across the hour instead of sharing one due time. This avoids an installation webhook creating a thundering herd and lets the minute dispatcher drain the queue without exceeding capacity.
 
 The same cron reconciles active runs older than one hour. It terminates a still-running Workflow when present and records `orchestration_timeout`, preventing stale D1 rows from permanently blocking a repository.
 
