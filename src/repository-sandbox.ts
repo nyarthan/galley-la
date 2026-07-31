@@ -26,7 +26,7 @@ export class RuntimeCommandError extends Data.TaggedError("RuntimeCommandError")
 
 export const RENOVATE_VERSION_COMMAND = "renovate --version";
 export const RENOVATE_VERSION_TIMEOUT_MS = 30_000;
-export const RENOVATE_RUN_COMMAND = "renovate --config-file=/workspace/renovate-config.cjs";
+export const RENOVATE_RUN_COMMAND = "renovate";
 export const RENOVATE_RUN_CONFIG_PATH = "/workspace/renovate-config.cjs";
 export const RENOVATE_RUN_TIMEOUT_MS = 45 * 60 * 1000;
 export const TIMEOUT_PROBE_COMMAND = "sleep 60";
@@ -304,7 +304,10 @@ export const makeRepositoryRenovateProcess = <E, R>(
         )};\n`;
         yield* sandbox.writeFile(RENOVATE_RUN_CONFIG_PATH, configuration, "utf-8");
         const started = yield* sandbox.startProcess(RENOVATE_RUN_COMMAND, {
-          env: { RENOVATE_TOKEN: input.token },
+          env: {
+            RENOVATE_CONFIG_FILE: RENOVATE_RUN_CONFIG_PATH,
+            RENOVATE_TOKEN: input.token,
+          },
           timeoutMs: RENOVATE_RUN_TIMEOUT_MS,
         });
         return started.processId;
