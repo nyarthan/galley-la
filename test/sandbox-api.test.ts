@@ -32,6 +32,67 @@ describe("Sandbox API", () => {
     }),
   );
 
+  it.effect("creates and restores an archive through file operations", () =>
+    Effect.gen(function* () {
+      const requests: string[] = [];
+      const api = makeSandboxApi(
+        makeFetch((request) => {
+          const path = new URL(request.url).pathname;
+          requests.push(path);
+
+          if (path === "/api/write") {
+            return {
+              path: "/workspace/cache/probe-marker",
+              success: true,
+              timestamp,
+            };
+          }
+          if (path === "/api/backup/create") {
+            return {
+              archivePath: "/var/backups/cache-probe.sqsh",
+              sizeBytes: 4096,
+              success: true,
+            };
+          }
+          if (path === "/api/read") {
+            return {
+              content: "c3F1YXNoZnM=",
+              encoding: "base64",
+              isBinary: true,
+              path: "/var/backups/cache-probe.sqsh",
+              size: 8,
+              success: true,
+              timestamp,
+            };
+          }
+
+          return {
+            dir: "/workspace/cache",
+            success: true,
+          };
+        }),
+      );
+
+      yield* api.writeFile("/workspace/cache/probe-marker", "cache marker", "utf-8");
+      const archive = yield* api.createArchive("/workspace/cache", "/var/backups/cache-probe.sqsh");
+      const content = yield* api.readFile("/var/backups/cache-probe.sqsh", "base64");
+      const restored = yield* api.restoreArchive(
+        "/workspace/cache",
+        "/var/backups/cache-probe.sqsh",
+      );
+
+      assert.strictEqual(archive.sizeBytes, 4096);
+      assert.strictEqual(content.encoding, "base64");
+      assert.strictEqual(restored.dir, "/workspace/cache");
+      assert.deepStrictEqual(requests, [
+        "/api/write",
+        "/api/backup/create",
+        "/api/read",
+        "/api/backup/restore",
+      ]);
+    }),
+  );
+
   it.effect("manages a background process lifecycle", () =>
     Effect.gen(function* () {
       const api = makeSandboxApi(

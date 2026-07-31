@@ -4,10 +4,14 @@ import * as Effect from "effect/Effect";
 import { NormalRenovateRuntime } from "./renovate-runtime.ts";
 import {
   makeSandboxApi,
+  type CreateArchiveResult,
   type ProcessInfo,
   type ProcessLogs,
   type ProcessStart,
+  type ReadFileResult,
+  type RestoreArchiveResult,
   type StartProcessOptions,
+  type WriteFileResult,
 } from "./sandbox-api.ts";
 
 export class RuntimeCommandError extends Data.TaggedError("RuntimeCommandError")<{
@@ -17,6 +21,85 @@ export class RuntimeCommandError extends Data.TaggedError("RuntimeCommandError")
 
 export const RENOVATE_VERSION_COMMAND = "renovate --version";
 export const RENOVATE_VERSION_TIMEOUT_MS = 30_000;
+
+export const CACHE_ROOT = "/workspace/cache";
+export const CACHE_PROBE_MARKER = `${CACHE_ROOT}/probe-marker`;
+export const CACHE_PROBE_ARCHIVE = "/var/backups/cache-probe.sqsh";
+export const CACHE_PROBE_MAX_ARCHIVE_BYTES = 8 * 1024 * 1024;
+
+export class CacheSnapshotTooLarge extends Data.TaggedError("CacheSnapshotTooLarge")<{
+  readonly maxBytes: number;
+  readonly sizeBytes: number;
+}> {}
+
+export class CacheSnapshotProtocolError extends Data.TaggedError("CacheSnapshotProtocolError")<{
+  readonly message: string;
+}> {}
+
+export interface CacheProbeSnapshot {
+  readonly archiveBase64: string;
+  readonly sizeBytes: number;
+}
+
+export interface SandboxCacheApi<E, R> {
+  readonly createArchive: (
+    dir: string,
+    archivePath: string,
+  ) => Effect.Effect<CreateArchiveResult, E, R>;
+  readonly readFile: (
+    path: string,
+    encoding: "utf-8" | "base64",
+  ) => Effect.Effect<ReadFileResult, E, R>;
+  readonly restoreArchive: (
+    dir: string,
+    archivePath: string,
+  ) => Effect.Effect<RestoreArchiveResult, E, R>;
+  readonly writeFile: (
+    path: string,
+    content: string,
+    encoding: "utf-8" | "base64",
+  ) => Effect.Effect<WriteFileResult, E, R>;
+}
+
+export const makeCacheProbe = <E, R>(sandbox: SandboxCacheApi<E, R>) => ({
+  createSnapshot: () =>
+    Effect.gen(function* () {
+      const archive = yield* sandbox.createArchive(CACHE_ROOT, CACHE_PROBE_ARCHIVE);
+      if (archive.sizeBytes > CACHE_PROBE_MAX_ARCHIVE_BYTES) {
+        return yield* new CacheSnapshotTooLarge({
+          maxBytes: CACHE_PROBE_MAX_ARCHIVE_BYTES,
+          sizeBytes: archive.sizeBytes,
+        });
+      }
+
+      const file = yield* sandbox.readFile(CACHE_PROBE_ARCHIVE, "base64");
+      if (file.encoding !== "base64") {
+        return yield* new CacheSnapshotProtocolError({
+          message: "Sandbox returned a cache archive without base64 encoding",
+        });
+      }
+
+      return {
+        archiveBase64: file.content,
+        sizeBytes: archive.sizeBytes,
+      } satisfies CacheProbeSnapshot;
+    }),
+  readMarker: () =>
+    sandbox.readFile(CACHE_PROBE_MARKER, "utf-8").pipe(Effect.map((file) => file.content)),
+  restoreSnapshot: (snapshot: CacheProbeSnapshot) =>
+    Effect.gen(function* () {
+      if (snapshot.sizeBytes > CACHE_PROBE_MAX_ARCHIVE_BYTES) {
+        return yield* new CacheSnapshotTooLarge({
+          maxBytes: CACHE_PROBE_MAX_ARCHIVE_BYTES,
+          sizeBytes: snapshot.sizeBytes,
+        });
+      }
+      yield* sandbox.writeFile(CACHE_PROBE_ARCHIVE, snapshot.archiveBase64, "base64");
+      yield* sandbox.restoreArchive(CACHE_ROOT, CACHE_PROBE_ARCHIVE);
+    }),
+  writeMarker: (marker: string) =>
+    sandbox.writeFile(CACHE_PROBE_MARKER, marker, "utf-8").pipe(Effect.asVoid),
+});
 
 export interface RenovateVersionProcessStatus {
   readonly exitCode: number | undefined;
@@ -94,18 +177,23 @@ export default class RepositorySandbox extends Cloudflare.DurableObject<Reposito
     return Effect.gen(function* () {
       const { fetch } = yield* runtime.getTcpPort(3000);
       const sandbox = makeSandboxApi(fetch);
+      const cacheProbe = makeCacheProbe(sandbox);
       const versionProcess = makeRenovateVersionProcess(sandbox);
 
       return {
+        createCacheProbeSnapshot: cacheProbe.createSnapshot,
         destroyRuntime: () => runtime.destroy(),
+        readCacheProbeMarker: cacheProbe.readMarker,
         renovateVersion: () =>
           sandbox
             .execute(RENOVATE_VERSION_COMMAND, RENOVATE_VERSION_TIMEOUT_MS)
             .pipe(Effect.flatMap(renovateVersionFrom)),
         renovateVersionLogs: versionProcess.logs,
         renovateVersionStatus: versionProcess.status,
+        restoreCacheProbeSnapshot: cacheProbe.restoreSnapshot,
         startRenovateVersion: versionProcess.start,
         terminateRenovateVersion: versionProcess.terminate,
+        writeCacheProbeMarker: cacheProbe.writeMarker,
       };
     });
   }).pipe(

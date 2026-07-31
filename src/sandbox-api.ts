@@ -59,10 +59,44 @@ const ProcessKillResult = Schema.Struct({
   timestamp: Schema.String,
 });
 
+const CreateArchiveResult = Schema.Struct({
+  archivePath: Schema.String,
+  sizeBytes: Schema.Number,
+  success: Schema.Boolean,
+});
+
+const RestoreArchiveResult = Schema.Struct({
+  dir: Schema.String,
+  success: Schema.Boolean,
+});
+
+const ReadFileResult = Schema.Struct({
+  content: Schema.String,
+  encoding: Schema.optional(Schema.Literals(["utf-8", "base64"])),
+  exitCode: Schema.optional(Schema.Number),
+  isBinary: Schema.optional(Schema.Boolean),
+  mimeType: Schema.optional(Schema.String),
+  path: Schema.String,
+  size: Schema.optional(Schema.Number),
+  success: Schema.Boolean,
+  timestamp: Schema.String,
+});
+
+const WriteFileResult = Schema.Struct({
+  exitCode: Schema.optional(Schema.Number),
+  path: Schema.String,
+  success: Schema.Boolean,
+  timestamp: Schema.String,
+});
+
+export type CreateArchiveResult = typeof CreateArchiveResult.Type;
 export type ExecuteResult = typeof ExecuteResult.Type;
 export type ProcessInfo = typeof ProcessInfoResult.Type;
 export type ProcessLogs = typeof ProcessLogsResult.Type;
 export type ProcessStart = typeof ProcessStartResult.Type;
+export type ReadFileResult = typeof ReadFileResult.Type;
+export type RestoreArchiveResult = typeof RestoreArchiveResult.Type;
+export type WriteFileResult = typeof WriteFileResult.Type;
 
 export interface StartProcessOptions {
   readonly cwd?: string;
@@ -78,6 +112,29 @@ export type SandboxFetch = (
 ) => Effect.Effect<HttpClientResponse.HttpClientResponse, unknown>;
 
 export const makeSandboxApi = (fetch: SandboxFetch) => {
+  const postJson = <A, I, R>(path: string, body: unknown, schema: Schema.Codec<A, I, R>) =>
+    fetch(
+      HttpClientRequest.post(`http://container${path}`).pipe(
+        HttpClientRequest.bodyJsonUnsafe(body),
+      ),
+    ).pipe(
+      Effect.flatMap(HttpClientResponse.filterStatusOk),
+      Effect.flatMap(HttpClientResponse.schemaBodyJson(schema)),
+    );
+
+  const createArchive = (dir: string, archivePath: string) =>
+    postJson(
+      "/api/backup/create",
+      {
+        archivePath,
+        compression: { format: "lz4", threads: 1 },
+        dir,
+        excludes: [],
+        gitignore: false,
+      },
+      CreateArchiveResult,
+    );
+
   const execute = (command: string, timeoutMs: number) =>
     fetch(
       HttpClientRequest.post("http://container/api/execute").pipe(
@@ -124,11 +181,24 @@ export const makeSandboxApi = (fetch: SandboxFetch) => {
       Effect.flatMap(HttpClientResponse.schemaBodyJson(ProcessKillResult)),
     );
 
+  const readFile = (path: string, encoding: "utf-8" | "base64") =>
+    postJson("/api/read", { encoding, path }, ReadFileResult);
+
+  const restoreArchive = (dir: string, archivePath: string) =>
+    postJson("/api/backup/restore", { archivePath, dir }, RestoreArchiveResult);
+
+  const writeFile = (path: string, content: string, encoding: "utf-8" | "base64") =>
+    postJson("/api/write", { content, encoding, path }, WriteFileResult);
+
   return {
+    createArchive,
     execute,
     getProcess,
     getProcessLogs,
     killProcess,
+    readFile,
+    restoreArchive,
     startProcess,
+    writeFile,
   } as const;
 };
