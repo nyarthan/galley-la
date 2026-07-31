@@ -1,11 +1,31 @@
 import * as Cloudflare from "alchemy/Cloudflare";
+import * as Clock from "effect/Clock";
+import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as FetchHttpClient from "effect/unstable/http/FetchHttpClient";
+import * as HttpClient from "effect/unstable/http/HttpClient";
 import * as HttpServerRequest from "effect/unstable/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/unstable/http/HttpServerResponse";
 import CacheProbeWorkflow, { CacheProbeInput } from "./cache-probe-workflow.ts";
+import { makeGitHubApi } from "./github-api.ts";
+import { makeGitHubApiTransport } from "./github-http.ts";
+import {
+  reconcileGitHubInstallation,
+  shouldReconcileGitHubEvent,
+} from "./github-reconciliation.ts";
+import { makeGitHubReconciliationStore } from "./github-store.ts";
+import type { GitHubWebhookQueueMessage } from "./github-webhook.ts";
 import RenovateProbeWorkflow, { RenovateProbeInput } from "./renovate-probe-workflow.ts";
-import { ApiHostname, Database, Storage } from "./resources.ts";
+import {
+  ApiHostname,
+  Database,
+  GitHubWebhookDeadLetters,
+  GitHubWebhookEvents,
+  Storage,
+} from "./resources.ts";
 import TimeoutProbeWorkflow, { TimeoutProbeInput } from "./timeout-probe-workflow.ts";
 
 interface ProbeWorkflowInstance {
@@ -166,6 +186,9 @@ export default class Api extends Cloudflare.Worker<Api>()(
   "Api",
   {
     domain: ApiHostname,
+    env: {
+      GITHUB_APP_PRIVATE_KEY: Config.redacted("GITHUB_APP_PRIVATE_KEY"),
+    },
     main: import.meta.url,
     subdomain: { enabled: false, previewsEnabled: false },
     url: false,
@@ -174,8 +197,108 @@ export default class Api extends Cloudflare.Worker<Api>()(
     const cacheProbes = yield* CacheProbeWorkflow;
     const probes = yield* RenovateProbeWorkflow;
     const timeoutProbes = yield* TimeoutProbeWorkflow;
-    yield* Cloudflare.D1.QueryDatabase(Database);
+    const environment = yield* Cloudflare.Workers.WorkerEnvironment;
+    const database = yield* Cloudflare.D1.QueryDatabase(Database);
+    const webhookDeadLetters = yield* GitHubWebhookDeadLetters;
+    const webhookEvents = yield* GitHubWebhookEvents;
+    const webhookDeadLetterQueueName = yield* yield* webhookDeadLetters.queueName;
+    const http = yield* HttpClient.HttpClient;
     yield* Cloudflare.R2.ReadWriteBucket(Storage);
+
+    const configuredPrivateKey = environment["GITHUB_APP_PRIVATE_KEY"];
+    const privateKey = Redacted.isRedacted(configuredPrivateKey)
+      ? String(Redacted.value(configuredPrivateKey))
+      : String(configuredPrivateKey);
+    const github = makeGitHubApi(makeGitHubApiTransport(http), privateKey);
+    const githubStore = makeGitHubReconciliationStore(database);
+
+    yield* Cloudflare.Queues.consumeQueueMessages<GitHubWebhookQueueMessage>(
+      webhookEvents,
+      {
+        batchSize: 1,
+        deadLetterQueue: webhookDeadLetterQueueName,
+        maxConcurrency: 1,
+        maxRetries: 5,
+        retryDelay: "30 seconds",
+      },
+      (messages) =>
+        Stream.runForEach(messages, ({ body }) =>
+          Effect.gen(function* () {
+            const delivery = yield* database
+              .prepare(
+                `SELECT delivery_id, event_name, action, github_installation_id, status
+                 FROM github_webhook_deliveries WHERE delivery_id = ?`,
+              )
+              .bind(body.deliveryId)
+              .first<{
+                readonly action: string | null;
+                readonly delivery_id: string;
+                readonly event_name: string;
+                readonly github_installation_id: number | null;
+                readonly status: string;
+              }>();
+            if (
+              delivery === null ||
+              delivery.status === "processed" ||
+              delivery.status === "ignored"
+            ) {
+              return;
+            }
+
+            yield* database
+              .prepare(
+                `UPDATE github_webhook_deliveries
+                 SET status = 'processing', processing_attempts = processing_attempts + 1,
+                     last_error = NULL WHERE delivery_id = ?`,
+              )
+              .bind(delivery.delivery_id)
+              .run();
+
+            const now = new Date(yield* Clock.currentTimeMillis).toISOString();
+            if (
+              delivery.github_installation_id === null ||
+              !shouldReconcileGitHubEvent(delivery.event_name)
+            ) {
+              yield* database
+                .prepare(
+                  `UPDATE github_webhook_deliveries
+                   SET status = 'ignored', processed_at = ? WHERE delivery_id = ?`,
+                )
+                .bind(now, delivery.delivery_id)
+                .run();
+              return;
+            }
+
+            if (delivery.event_name === "installation" && delivery.action === "deleted") {
+              yield* githubStore.deactivateInstallation(delivery.github_installation_id, now);
+            } else {
+              yield* reconcileGitHubInstallation(
+                delivery.github_installation_id,
+                github,
+                githubStore,
+                now,
+              );
+            }
+            yield* database
+              .prepare(
+                `UPDATE github_webhook_deliveries
+                 SET status = 'processed', processed_at = ? WHERE delivery_id = ?`,
+              )
+              .bind(now, delivery.delivery_id)
+              .run();
+          }).pipe(
+            Effect.tapError(() =>
+              database
+                .prepare(
+                  `UPDATE github_webhook_deliveries
+                   SET status = 'failed', last_error = ? WHERE delivery_id = ?`,
+                )
+                .bind("GitHub installation reconciliation failed", body.deliveryId)
+                .run(),
+            ),
+          ),
+        ),
+    );
 
     return {
       fetch: Effect.gen(function* () {
@@ -184,6 +307,11 @@ export default class Api extends Cloudflare.Worker<Api>()(
       }),
     };
   }).pipe(
-    Effect.provide([Cloudflare.D1.QueryDatabaseBinding, Cloudflare.R2.ReadWriteBucketBinding]),
+    Effect.provide([
+      Cloudflare.D1.QueryDatabaseBinding,
+      Cloudflare.Queues.EventSourceLive,
+      Cloudflare.R2.ReadWriteBucketBinding,
+      FetchHttpClient.layer,
+    ]),
   ),
 ) {}
