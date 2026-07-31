@@ -65,6 +65,7 @@ export type RepositoryRunWorkflowClient = WorkflowClient<RepositoryRunInput>;
 export interface RunControl<R = never> {
   readonly cancel: (runId: string) => Effect.Effect<void, never, R>;
   readonly get: (runId: string) => Effect.Effect<unknown, never, R>;
+  readonly list: () => Effect.Effect<readonly unknown[], never, R>;
   readonly logs: (runId: string) => Effect.Effect<string | undefined, never, R>;
   readonly start: (
     githubRepositoryId: number,
@@ -151,6 +152,14 @@ export const handleRequest = <RepositoryR = never>(
         return yield* HttpServerResponse.json({ error: "not_available" }, { status: 503 });
       }
       return yield* HttpServerResponse.json({ repositories: yield* repositories.list() });
+    }
+
+    if (url.pathname === "/runs") {
+      if (request.method !== "GET") return methodNotAllowed("GET");
+      if (!runs) {
+        return yield* HttpServerResponse.json({ error: "not_available" }, { status: 503 });
+      }
+      return yield* HttpServerResponse.json({ runs: yield* runs.list() });
     }
 
     const repositoryRunMatch = url.pathname.match(/^\/repositories\/(\d+)\/runs$/u);
@@ -770,6 +779,26 @@ export default class Api extends Cloudflare.Worker<Api>()(
                 }
                 return { run, workflow: workflowStatus };
               }),
+            list: () =>
+              database
+                .prepare(
+                  `SELECT r.id, r.github_repository_id AS githubRepositoryId,
+                          p.full_name AS repository, r.trigger, r.status,
+                          r.requested_at AS requestedAt,
+                          r.started_at AS startedAt,
+                          r.finished_at AS finishedAt,
+                          a.status AS attemptStatus, a.exit_code AS exitCode,
+                          a.failure_category AS failureCategory,
+                          a.cache_restore_status AS cacheRestoreStatus,
+                          a.cache_backup_status AS cacheBackupStatus
+                   FROM runs r JOIN repositories p
+                     ON p.github_repository_id = r.github_repository_id
+                   LEFT JOIN attempts a ON a.run_id = r.id
+                   ORDER BY r.requested_at DESC, a.attempt_number DESC
+                   LIMIT 100`,
+                )
+                .all()
+                .pipe(Effect.map((result) => result.results)),
             logs: (runId) =>
               Effect.gen(function* () {
                 const attempt = yield* database
