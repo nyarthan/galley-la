@@ -6,6 +6,7 @@ import {
   handleRequest,
   type CacheProbeWorkflowClient,
   type ProbeWorkflowClient,
+  type RepositoryCatalog,
   type TimeoutProbeWorkflowClient,
 } from "../src/worker";
 
@@ -15,12 +16,14 @@ const send = (
   workflow?: ProbeWorkflowClient,
   cacheWorkflow?: CacheProbeWorkflowClient,
   timeoutWorkflow?: TimeoutProbeWorkflowClient,
+  repositories?: RepositoryCatalog,
 ) =>
   handleRequest(
     HttpServerRequest.fromWeb(new Request(`https://example.test${path}`, init)),
     workflow,
     cacheWorkflow,
     timeoutWorkflow,
+    repositories,
   ).pipe(Effect.map(HttpServerResponse.toWeb));
 
 const cacheProbeWorkflow: CacheProbeWorkflowClient = {
@@ -105,6 +108,33 @@ describe("API Worker", () => {
 
       assert.strictEqual(response.status, 405);
       assert.strictEqual(response.headers.get("allow"), "GET");
+    }),
+  );
+
+  it.effect("lists reconciled repositories", () =>
+    Effect.gen(function* () {
+      const response = yield* send("/repositories", undefined, undefined, undefined, undefined, {
+        list: () =>
+          Effect.succeed([
+            {
+              enabled: 1,
+              fullName: "nyarthan/galley-la-testing",
+              githubRepositoryId: 1,
+            },
+          ]),
+      });
+      const body = yield* Effect.promise(() => response.json());
+
+      assert.strictEqual(response.status, 200);
+      assert.deepStrictEqual(body, {
+        repositories: [
+          {
+            enabled: 1,
+            fullName: "nyarthan/galley-la-testing",
+            githubRepositoryId: 1,
+          },
+        ],
+      });
     }),
   );
 
