@@ -480,7 +480,16 @@ export default class Api extends Cloudflare.Worker<Api>()(
                 if (attempt === null) return undefined;
                 const object = yield* bucket.get(attempt.log_object_key);
                 return object === null ? undefined : yield* object.text();
-              }).pipe(Effect.catch(() => Effect.succeed(undefined))),
+              }).pipe(
+                Effect.catch((error) =>
+                  Effect.succeed(
+                    JSON.stringify({
+                      error: "log_storage_failure",
+                      message: String(error),
+                    }),
+                  ),
+                ),
+              ),
             start: (githubRepositoryId) =>
               Effect.gen(function* () {
                 const repository = yield* database
