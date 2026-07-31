@@ -1,3 +1,4 @@
+import { generateKeyPairSync, verify as verifySignature } from "node:crypto";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import {
@@ -61,7 +62,25 @@ describe("GitHub cryptography", () => {
     }),
   );
 
-  it.effect("rejects a non-PKCS8 private key", () =>
+  it.effect("accepts GitHub's standard PKCS1 RSA private key", () =>
+    Effect.gen(function* () {
+      const keys = generateKeyPairSync("rsa", { modulusLength: 2048 });
+      const privateKey = keys.privateKey.export({ format: "pem", type: "pkcs1" }).toString();
+      const jwt = yield* createGitHubAppJwt(privateKey, 1_000, "4444665");
+      const [header, payload, signature] = jwt.split(".");
+
+      assert.isTrue(
+        verifySignature(
+          "RSA-SHA256",
+          Buffer.from(`${header}.${payload}`),
+          keys.publicKey,
+          fromBase64Url(signature ?? ""),
+        ),
+      );
+    }),
+  );
+
+  it.effect("rejects a malformed private key", () =>
     Effect.gen(function* () {
       const error = yield* createGitHubAppJwt(
         "-----BEGIN RSA PRIVATE KEY-----\ninvalid\n-----END RSA PRIVATE KEY-----",

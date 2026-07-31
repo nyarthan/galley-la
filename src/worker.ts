@@ -48,6 +48,10 @@ export type ProbeWorkflowClient = WorkflowClient<RenovateProbeInput>;
 export type CacheProbeWorkflowClient = WorkflowClient<CacheProbeInput>;
 export type TimeoutProbeWorkflowClient = WorkflowClient<TimeoutProbeInput>;
 
+export interface RepositoryCatalog<R = never> {
+  readonly list: () => Effect.Effect<readonly unknown[], never, R>;
+}
+
 const methodNotAllowed = (allow: string) =>
   HttpServerResponse.empty({
     headers: { allow },
@@ -90,11 +94,12 @@ const workflowStatus = <Input>(instanceId: string, workflow: WorkflowClient<Inpu
     return yield* HttpServerResponse.json(yield* instance.status());
   });
 
-export const handleRequest = (
+export const handleRequest = <RepositoryR = never>(
   request: HttpServerRequest.HttpServerRequest,
   workflow?: ProbeWorkflowClient,
   cacheWorkflow?: CacheProbeWorkflowClient,
   timeoutWorkflow?: TimeoutProbeWorkflowClient,
+  repositories?: RepositoryCatalog<RepositoryR>,
 ) =>
   Effect.gen(function* () {
     const url = new URL(request.url, "https://galley-la.internal");
@@ -108,6 +113,16 @@ export const handleRequest = (
         service: "galley-la",
         status: "ok",
       });
+    }
+
+    if (url.pathname === "/repositories") {
+      if (request.method !== "GET") {
+        return methodNotAllowed("GET");
+      }
+      if (!repositories) {
+        return yield* HttpServerResponse.json({ error: "not_available" }, { status: 503 });
+      }
+      return yield* HttpServerResponse.json({ repositories: yield* repositories.list() });
     }
 
     if (url.pathname === "/platform/probes") {
@@ -303,7 +318,21 @@ export default class Api extends Cloudflare.Worker<Api>()(
     return {
       fetch: Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
-        return yield* handleRequest(request, probes, cacheProbes, timeoutProbes);
+        return yield* handleRequest(request, probes, cacheProbes, timeoutProbes, {
+          list: () =>
+            database
+              .prepare(
+                `SELECT github_repository_id AS githubRepositoryId,
+                        github_installation_id AS githubInstallationId,
+                        owner, name, full_name AS fullName,
+                        default_branch AS defaultBranch,
+                        enabled, is_private AS isPrivate,
+                        is_archived AS isArchived, updated_at AS updatedAt
+                 FROM repositories ORDER BY owner, name`,
+              )
+              .all()
+              .pipe(Effect.map((result) => result.results)),
+        });
       }),
     };
   }).pipe(

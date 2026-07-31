@@ -30,18 +30,56 @@ const base64Url = (bytes: Uint8Array): string => {
 
 const encodeJson = (value: unknown): string => base64Url(textEncoder.encode(JSON.stringify(value)));
 
+const derLength = (length: number): Uint8Array => {
+  if (length < 0x80) return Uint8Array.of(length);
+  const bytes: number[] = [];
+  for (let value = length; value > 0; value >>>= 8) bytes.unshift(value & 0xff);
+  return Uint8Array.of(0x80 | bytes.length, ...bytes);
+};
+
+const derValue = (tag: number, content: Uint8Array): Uint8Array =>
+  Uint8Array.of(tag, ...derLength(content.length), ...content);
+
+const pkcs1ToPkcs8 = (privateKey: Uint8Array): Uint8Array => {
+  const version = Uint8Array.of(0x02, 0x01, 0x00);
+  const rsaAlgorithmIdentifier = Uint8Array.of(
+    0x30,
+    0x0d,
+    0x06,
+    0x09,
+    0x2a,
+    0x86,
+    0x48,
+    0x86,
+    0xf7,
+    0x0d,
+    0x01,
+    0x01,
+    0x01,
+    0x05,
+    0x00,
+  );
+  return derValue(
+    0x30,
+    Uint8Array.of(...version, ...rsaAlgorithmIdentifier, ...derValue(0x04, privateKey)),
+  );
+};
+
 const decodePrivateKey = (privateKeyPem: string): Uint8Array => {
   const match = privateKeyPem
     .trim()
-    .match(/^-----BEGIN PRIVATE KEY-----\s+([A-Za-z0-9+/=\s]+?)\s+-----END PRIVATE KEY-----$/u);
-  if (!match?.[1]) {
+    .match(
+      /^-----BEGIN (RSA )?PRIVATE KEY-----\s+([A-Za-z0-9+/=\s]+?)\s+-----END (?:RSA )?PRIVATE KEY-----$/u,
+    );
+  if (!match?.[2]) {
     throw new GitHubCredentialError({
-      message: "GitHub App private key must be an unencrypted PKCS#8 PEM",
+      message: "GitHub App private key must be an unencrypted RSA PEM",
     });
   }
 
   try {
-    return bytesFromBase64(match[1].replaceAll(/\s/gu, ""));
+    const decoded = bytesFromBase64(match[2].replaceAll(/\s/gu, ""));
+    return match[1] === "RSA " ? pkcs1ToPkcs8(decoded) : decoded;
   } catch {
     throw new GitHubCredentialError({
       message: "GitHub App private key contains invalid base64",
