@@ -1,11 +1,18 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import {
+  CACHE_PROBE_ARCHIVE,
+  CACHE_PROBE_MARKER,
+  CACHE_PROBE_MAX_ARCHIVE_BYTES,
+  CACHE_ROOT,
+  CacheSnapshotTooLarge,
+  makeCacheProbe,
   makeRenovateVersionProcess,
   RENOVATE_VERSION_COMMAND,
   RENOVATE_VERSION_TIMEOUT_MS,
   renovateVersionFrom,
   RuntimeCommandError,
+  type SandboxCacheApi,
   type SandboxProcessApi,
 } from "../src/repository-sandbox.ts";
 
@@ -79,6 +86,88 @@ describe("Repository Sandbox", () => {
         stdout: "43.279.0\n",
       });
       assert.deepStrictEqual(terminated, ["process-1"]);
+    }),
+  );
+
+  it.effect("creates and restores a bounded cache probe snapshot", () =>
+    Effect.gen(function* () {
+      const operations: string[] = [];
+      const api: SandboxCacheApi<never, never> = {
+        createArchive: (dir, archivePath) =>
+          Effect.sync(() => {
+            operations.push(`create:${dir}:${archivePath}`);
+            return {
+              archivePath,
+              sizeBytes: 4096,
+              success: true,
+            };
+          }),
+        readFile: (path, encoding) =>
+          Effect.sync(() => {
+            operations.push(`read:${path}:${encoding}`);
+            return {
+              content: path === CACHE_PROBE_MARKER ? "cache-marker-1" : "c3F1YXNoZnM=",
+              encoding,
+              path,
+              success: true,
+              timestamp: "2026-07-31T00:00:00.000Z",
+            };
+          }),
+        restoreArchive: (dir, archivePath) =>
+          Effect.sync(() => {
+            operations.push(`restore:${dir}:${archivePath}`);
+            return { dir, success: true };
+          }),
+        writeFile: (path, _content, encoding) =>
+          Effect.sync(() => {
+            operations.push(`write:${path}:${encoding}`);
+            return {
+              path,
+              success: true,
+              timestamp: "2026-07-31T00:00:00.000Z",
+            };
+          }),
+      };
+      const cache = makeCacheProbe(api);
+
+      yield* cache.writeMarker("cache-marker-1");
+      const snapshot = yield* cache.createSnapshot();
+      yield* cache.restoreSnapshot(snapshot);
+      const marker = yield* cache.readMarker();
+
+      assert.strictEqual(snapshot.sizeBytes, 4096);
+      assert.strictEqual(snapshot.archiveBase64, "c3F1YXNoZnM=");
+      assert.strictEqual(marker, "cache-marker-1");
+      assert.deepStrictEqual(operations, [
+        `write:${CACHE_PROBE_MARKER}:utf-8`,
+        `create:${CACHE_ROOT}:${CACHE_PROBE_ARCHIVE}`,
+        `read:${CACHE_PROBE_ARCHIVE}:base64`,
+        `write:${CACHE_PROBE_ARCHIVE}:base64`,
+        `restore:${CACHE_ROOT}:${CACHE_PROBE_ARCHIVE}`,
+        `read:${CACHE_PROBE_MARKER}:utf-8`,
+      ]);
+    }),
+  );
+
+  it.effect("rejects cache archives that exceed the probe RPC limit", () =>
+    Effect.gen(function* () {
+      const api: SandboxCacheApi<never, never> = {
+        createArchive: (_dir, archivePath) =>
+          Effect.succeed({
+            archivePath,
+            sizeBytes: CACHE_PROBE_MAX_ARCHIVE_BYTES + 1,
+            success: true,
+          }),
+        readFile: () => Effect.die("oversized archives must not be read"),
+        restoreArchive: () => Effect.die("oversized archives must not be restored"),
+        writeFile: () => Effect.die("oversized archives must not be written"),
+      };
+      const cache = makeCacheProbe(api);
+
+      const error = yield* cache.createSnapshot().pipe(Effect.flip);
+
+      assert.instanceOf(error, CacheSnapshotTooLarge);
+      assert.strictEqual(error.sizeBytes, CACHE_PROBE_MAX_ARCHIVE_BYTES + 1);
     }),
   );
 
