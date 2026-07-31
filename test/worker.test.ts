@@ -6,6 +6,7 @@ import {
   handleRequest,
   type CacheProbeWorkflowClient,
   type ProbeWorkflowClient,
+  type TimeoutProbeWorkflowClient,
 } from "../src/worker";
 
 const send = (
@@ -13,11 +14,13 @@ const send = (
   init?: RequestInit,
   workflow?: ProbeWorkflowClient,
   cacheWorkflow?: CacheProbeWorkflowClient,
+  timeoutWorkflow?: TimeoutProbeWorkflowClient,
 ) =>
   handleRequest(
     HttpServerRequest.fromWeb(new Request(`https://example.test${path}`, init)),
     workflow,
     cacheWorkflow,
+    timeoutWorkflow,
   ).pipe(Effect.map(HttpServerResponse.toWeb));
 
 const cacheProbeWorkflow: CacheProbeWorkflowClient = {
@@ -32,6 +35,23 @@ const cacheProbeWorkflow: CacheProbeWorkflowClient = {
       status: () =>
         Effect.succeed({
           output: { outcome: "success" },
+          status: "complete",
+        }),
+    }),
+};
+
+const timeoutProbeWorkflow: TimeoutProbeWorkflowClient = {
+  create: () =>
+    Effect.succeed({
+      id: "timeout-probe-instance-1",
+      status: () => Effect.succeed({ status: "queued" }),
+    }),
+  get: (instanceId) =>
+    Effect.succeed({
+      id: instanceId,
+      status: () =>
+        Effect.succeed({
+          output: { outcome: "timeout" },
           status: "complete",
         }),
     }),
@@ -134,6 +154,41 @@ describe("API Worker", () => {
       assert.strictEqual(status.status, 200);
       assert.deepStrictEqual(statusBody, {
         output: { outcome: "success" },
+        status: "complete",
+      });
+    }),
+  );
+
+  it.effect("starts and reports a timeout probe", () =>
+    Effect.gen(function* () {
+      const started = yield* send(
+        "/platform/timeout-probes",
+        {
+          body: JSON.stringify({ repositoryId: "github-repository-123" }),
+          headers: { "content-type": "application/json" },
+          method: "POST",
+        },
+        undefined,
+        undefined,
+        timeoutProbeWorkflow,
+      );
+      const startBody = yield* Effect.promise(() => started.json());
+      const status = yield* send(
+        "/platform/timeout-probes/timeout-probe-instance-1",
+        undefined,
+        undefined,
+        undefined,
+        timeoutProbeWorkflow,
+      );
+      const statusBody = yield* Effect.promise(() => status.json());
+
+      assert.strictEqual(started.status, 202);
+      assert.deepStrictEqual(startBody, {
+        instanceId: "timeout-probe-instance-1",
+      });
+      assert.strictEqual(status.status, 200);
+      assert.deepStrictEqual(statusBody, {
+        output: { outcome: "timeout" },
         status: "complete",
       });
     }),

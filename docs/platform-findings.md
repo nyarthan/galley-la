@@ -49,7 +49,22 @@ The deployed Sandbox supervisor supports the required restricted lifecycle throu
 - `GET /api/process/{id}/logs`
 - `DELETE /api/process/{id}`
 
-The Workflow has demonstrated `queued -> running -> complete`, durable polling, final log collection, timeout termination logic, and Renovate `43.279.0` execution.
+The Workflow has demonstrated `queued -> running -> complete`, durable polling, final log collection, deployed timeout termination, and Renovate `43.279.0` execution.
+
+## Timeout and termination signals
+
+A deployed fixed `sleep 60` probe was given a short durable polling deadline and then explicitly terminated. Cloudflare/Sandbox reported:
+
+- process status: `killed`;
+- exit code: `143` (SIGTERM convention);
+- timeout evidence persisted in R2 under `timeout-probes/<workflow-instance-id>/process.json`; and
+- runtime cleanup: `destroyed`.
+
+This distinguishes an orchestrator-enforced timeout from an ordinary non-zero process exit, which reports Sandbox status `failed` with its own exit code. OOM classification remains unproven.
+
+## Workflow deployment propagation
+
+Immediately invoking a newly created Workflow after a successful Worker deployment can briefly fail with `The entrypoint name <Workflow> was not found in this worker`. A new invocation after a short propagation delay succeeds. Deployment verification must therefore wait or retry this specific pre-execution condition; it must not retry a Workflow that may already have started side effects.
 
 ## Log durability
 

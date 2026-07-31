@@ -10,10 +10,13 @@ import {
   makeCacheProbe,
   makePersistedCacheProbe,
   makeRenovateVersionProcess,
+  makeTimeoutProbeProcess,
   RENOVATE_VERSION_COMMAND,
   RENOVATE_VERSION_TIMEOUT_MS,
   renovateVersionFrom,
   RuntimeCommandError,
+  TIMEOUT_PROBE_COMMAND,
+  TIMEOUT_PROBE_SUPERVISOR_TIMEOUT_MS,
   type SandboxCacheApi,
   type SandboxProcessApi,
 } from "../src/repository-sandbox.ts";
@@ -88,6 +91,35 @@ describe("Repository Sandbox", () => {
         stdout: "43.279.0\n",
       });
       assert.deepStrictEqual(terminated, ["process-1"]);
+    }),
+  );
+
+  it.effect("starts only the fixed timeout probe command", () =>
+    Effect.gen(function* () {
+      let started: { command: string; timeoutMs: number | undefined } | undefined;
+      const api: SandboxProcessApi<never, never> = {
+        getProcess: () => Effect.die("not used"),
+        getProcessLogs: () => Effect.die("not used"),
+        killProcess: () => Effect.die("not used"),
+        startProcess: (command, options) =>
+          Effect.sync(() => {
+            started = { command, timeoutMs: options?.timeoutMs };
+            return {
+              command,
+              processId: "timeout-process-1",
+              success: true,
+              timestamp: "2026-07-31T00:00:00.000Z",
+            };
+          }),
+      };
+
+      const processId = yield* makeTimeoutProbeProcess(api).start();
+
+      assert.strictEqual(processId, "timeout-process-1");
+      assert.deepStrictEqual(started, {
+        command: TIMEOUT_PROBE_COMMAND,
+        timeoutMs: TIMEOUT_PROBE_SUPERVISOR_TIMEOUT_MS,
+      });
     }),
   );
 
