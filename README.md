@@ -30,3 +30,15 @@ After deployment, the `apiUrl` stack output exposes the liveness endpoint:
 ```sh
 curl "$API_URL/health"
 ```
+
+## Renovate runtime
+
+The runtime image keeps the official Renovate distribution intact and adds Cloudflare's Sandbox supervisor. Both upstream images are pinned by version and digest.
+
+With a Docker-compatible daemon running, build the Linux image and exercise the supervisor's health and command APIs locally:
+
+```sh
+pnpm runtime:smoke
+```
+
+The runtime uses `/workspace/cache` for data that can later be persisted with Sandbox backups. Container worktrees remain disposable.
