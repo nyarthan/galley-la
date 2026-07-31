@@ -1,14 +1,10 @@
 import * as Cloudflare from "alchemy/Cloudflare";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import {
   cacheProbeObjectKey,
-  decodeStoredCacheProbeSnapshot,
-  restoreOptionalCacheSnapshot,
   runCacheProbe,
   type CacheProbeSandbox,
-  type CacheProbeStore,
 } from "../src/cache-probe-workflow.ts";
 
 const runTasksImmediately = {
@@ -21,15 +17,15 @@ const runTasksImmediately = {
 describe("Cache probe Workflow", () => {
   it.effect("restores an R2 snapshot into a fresh sandbox", () =>
     Effect.gen(function* () {
-      const objects = new Map<string, string>();
       const destroyed: string[] = [];
       let marker = "";
+      let snapshotObjectKey = "";
       let restored = false;
       const source: CacheProbeSandbox<never> = {
-        createCacheProbeSnapshot: () =>
-          Effect.succeed({
-            archiveBase64: "c3F1YXNoZnM=",
-            sizeBytes: 4096,
+        createCacheProbeSnapshot: (objectKey) =>
+          Effect.sync(() => {
+            snapshotObjectKey = objectKey;
+            return { outcome: "success" as const, sizeBytes: 4096 };
           }),
         destroyRuntime: () =>
           Effect.sync(() => {
@@ -54,21 +50,15 @@ describe("Cache probe Workflow", () => {
             assert.strictEqual(restored, true);
             return marker;
           }),
-        restoreCacheProbeSnapshot: (snapshot) =>
+        restoreCacheProbeSnapshot: (objectKey) =>
           Effect.sync(() => {
-            assert.strictEqual(snapshot.archiveBase64, "c3F1YXNoZnM=");
+            assert.strictEqual(objectKey, snapshotObjectKey);
             restored = true;
+            return { outcome: "restored" as const };
           }),
         writeCacheProbeMarker: () => Effect.die("the destination marker comes from the snapshot"),
       };
       const selectedSandboxIds: string[] = [];
-      const store: CacheProbeStore<never> = {
-        get: (key) => Effect.succeed(Option.fromUndefinedOr(objects.get(key))),
-        put: (key, value) =>
-          Effect.sync(() => {
-            objects.set(key, value);
-          }),
-      };
 
       const result = yield* runCacheProbe(
         { repositoryId: "github-repository-123" },
@@ -77,7 +67,6 @@ describe("Cache probe Workflow", () => {
           selectedSandboxIds.push(sandboxId);
           return sandboxId.includes(":cache-source:") ? source : destination;
         },
-        store,
       ).pipe(Effect.provideService(Cloudflare.Workflows.WorkflowStep, runTasksImmediately));
 
       assert.deepStrictEqual(selectedSandboxIds, [
@@ -90,39 +79,6 @@ describe("Cache probe Workflow", () => {
       assert.strictEqual(result.snapshotObjectKey, cacheProbeObjectKey("workflow-instance-1"));
       assert.strictEqual(result.sourceCleanup, "destroyed");
       assert.strictEqual(result.destinationCleanup, "destroyed");
-    }),
-  );
-
-  it("treats missing and corrupt snapshots as absent", () => {
-    assert.strictEqual(Option.isNone(decodeStoredCacheProbeSnapshot(Option.none())), true);
-    assert.strictEqual(
-      Option.isNone(decodeStoredCacheProbeSnapshot(Option.some("not valid json"))),
-      true,
-    );
-    assert.strictEqual(
-      Option.isNone(
-        decodeStoredCacheProbeSnapshot(Option.some(JSON.stringify({ archiveBase64: 42 }))),
-      ),
-      true,
-    );
-  });
-
-  it.effect("continues cold when no valid snapshot exists", () =>
-    Effect.gen(function* () {
-      let restored = false;
-      const result = yield* restoreOptionalCacheSnapshot(Option.none(), {
-        createCacheProbeSnapshot: () => Effect.die("not used"),
-        destroyRuntime: () => Effect.die("not used"),
-        readCacheProbeMarker: () => Effect.die("not used"),
-        restoreCacheProbeSnapshot: () =>
-          Effect.sync(() => {
-            restored = true;
-          }),
-        writeCacheProbeMarker: () => Effect.die("not used"),
-      });
-
-      assert.deepStrictEqual(result, { outcome: "cold" });
-      assert.strictEqual(restored, false);
     }),
   );
 });
