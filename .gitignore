@@ -1,3 +1,6 @@
 .*.md
 .alchemy/
+.env
+.env.*
+.secrets/
 node_modules/

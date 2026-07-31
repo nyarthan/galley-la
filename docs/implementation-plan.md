@@ -92,7 +92,7 @@ Record actual backup metadata, storage overhead, and timings. Confirm which Reno
 ### 1.1 Establish GitHub App authentication
 
 - Generate the App JWT only in the Worker.
-- Resolve the installation for an allowlisted synthetic repository.
+- Resolve active installations and reconcile every included, non-archived repository as an Enabled Repository.
 - Mint an installation token restricted to that repository and, only when needed, the shared config repository.
 - Request the minimum Renovate permissions.
 - Redact JWTs, installation tokens, authenticated URLs, and environment values from all logs.
@@ -153,7 +153,7 @@ For the personal proof, Cloudflare Access protects the custom Worker hostname be
 ## Milestone 2: scheduling and repository discovery
 
 - Discover repositories from GitHub App installations using pagination.
-- Reconcile discovery with explicit enablement; App installation alone must not automatically execute repository code.
+- Reconcile installation inclusion directly to enablement: adding a repository enables it, while removal, archival, installation suspension, or App removal disables it.
 - Handle repository rename, transfer, archival, deletion, installation suspension, and App removal.
 - Add a scheduled dispatcher Workflow that selects due Enabled Repositories.
 - Prevent overlapping Repository Runs for the same repository while allowing bounded cross-repository concurrency.
