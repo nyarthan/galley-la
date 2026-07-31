@@ -9,6 +9,7 @@
     "destroy": "alchemy destroy",
     "dev": "alchemy dev",
     "plan": "alchemy plan",
+    "runtime:smoke": "./scripts/smoke-runtime.sh",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "format": "oxfmt",
