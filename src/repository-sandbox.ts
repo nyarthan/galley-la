@@ -25,6 +25,8 @@ export class RuntimeCommandError extends Data.TaggedError("RuntimeCommandError")
 
 export const RENOVATE_VERSION_COMMAND = "renovate --version";
 export const RENOVATE_VERSION_TIMEOUT_MS = 30_000;
+export const TIMEOUT_PROBE_COMMAND = "sleep 60";
+export const TIMEOUT_PROBE_SUPERVISOR_TIMEOUT_MS = 60_000;
 
 export const CACHE_ROOT = "/workspace/cache";
 export const CACHE_PROBE_MARKER = `${CACHE_ROOT}/probe-marker`;
@@ -155,17 +157,20 @@ export const makePersistedCacheProbe = <CacheE, CacheR, StoreE, StoreR>(
     }),
 });
 
-export interface RenovateVersionProcessStatus {
+export interface RestrictedProcessStatus {
   readonly exitCode: number | undefined;
   readonly processId: string;
   readonly status: ProcessInfo["process"]["status"];
 }
 
-export interface RenovateVersionProcessLogs {
+export interface RestrictedProcessLogs {
   readonly processId: string;
   readonly stderr: string;
   readonly stdout: string;
 }
+
+export type RenovateVersionProcessStatus = RestrictedProcessStatus;
+export type RenovateVersionProcessLogs = RestrictedProcessLogs;
 
 export interface SandboxProcessApi<E, R> {
   readonly getProcess: (processId: string) => Effect.Effect<ProcessInfo, E, R>;
@@ -177,11 +182,15 @@ export interface SandboxProcessApi<E, R> {
   ) => Effect.Effect<ProcessStart, E, R>;
 }
 
-export const makeRenovateVersionProcess = <E, R>(sandbox: SandboxProcessApi<E, R>) => ({
+export const makeRestrictedProcess = <E, R>(
+  sandbox: SandboxProcessApi<E, R>,
+  command: string,
+  timeoutMs: number,
+) => ({
   logs: (processId: string) =>
     sandbox.getProcessLogs(processId).pipe(
       Effect.map(
-        (logs): RenovateVersionProcessLogs => ({
+        (logs): RestrictedProcessLogs => ({
           processId: logs.processId,
           stderr: logs.stderr,
           stdout: logs.stdout,
@@ -189,15 +198,11 @@ export const makeRenovateVersionProcess = <E, R>(sandbox: SandboxProcessApi<E, R
       ),
     ),
   start: () =>
-    sandbox
-      .startProcess(RENOVATE_VERSION_COMMAND, {
-        timeoutMs: RENOVATE_VERSION_TIMEOUT_MS,
-      })
-      .pipe(Effect.map((process) => process.processId)),
+    sandbox.startProcess(command, { timeoutMs }).pipe(Effect.map((process) => process.processId)),
   status: (processId: string) =>
     sandbox.getProcess(processId).pipe(
       Effect.map(
-        ({ process }): RenovateVersionProcessStatus => ({
+        ({ process }): RestrictedProcessStatus => ({
           exitCode: process.exitCode,
           processId: process.id,
           status: process.status,
@@ -206,6 +211,12 @@ export const makeRenovateVersionProcess = <E, R>(sandbox: SandboxProcessApi<E, R
     ),
   terminate: (processId: string) => sandbox.killProcess(processId).pipe(Effect.asVoid),
 });
+
+export const makeRenovateVersionProcess = <E, R>(sandbox: SandboxProcessApi<E, R>) =>
+  makeRestrictedProcess(sandbox, RENOVATE_VERSION_COMMAND, RENOVATE_VERSION_TIMEOUT_MS);
+
+export const makeTimeoutProbeProcess = <E, R>(sandbox: SandboxProcessApi<E, R>) =>
+  makeRestrictedProcess(sandbox, TIMEOUT_PROBE_COMMAND, TIMEOUT_PROBE_SUPERVISOR_TIMEOUT_MS);
 
 export const renovateVersionFrom = Effect.fn(function* (result: {
   readonly exitCode: number;
@@ -246,6 +257,7 @@ export default class RepositorySandbox extends Cloudflare.DurableObject<Reposito
             ),
         put: (key, value) => bucket.put(key, value),
       });
+      const timeoutProcess = makeTimeoutProbeProcess(sandbox);
       const versionProcess = makeRenovateVersionProcess(sandbox);
 
       return {
@@ -280,7 +292,11 @@ export default class RepositorySandbox extends Cloudflare.DurableObject<Reposito
             ),
           ),
         startRenovateVersion: versionProcess.start,
+        startTimeoutProbe: timeoutProcess.start,
         terminateRenovateVersion: versionProcess.terminate,
+        terminateTimeoutProbe: timeoutProcess.terminate,
+        timeoutProbeLogs: timeoutProcess.logs,
+        timeoutProbeStatus: timeoutProcess.status,
         writeCacheProbeMarker: cacheProbe.writeMarker,
       };
     });

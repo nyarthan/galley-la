@@ -30,8 +30,10 @@ The Worker is available only at `https://galley-la.morgenstern.space`; its `work
 - `GET /health`
 - `POST /platform/probes` with `{ "repositoryId": "<stable-id>" }`
 - `GET /platform/probes/<workflow-instance-id>`
+- `POST /platform/cache-probes` and `GET /platform/cache-probes/<workflow-instance-id>`
+- `POST /platform/timeout-probes` and `GET /platform/timeout-probes/<workflow-instance-id>`
 
-The probe endpoint currently treats `repositoryId` as the stable name of an isolated Sandbox Durable Object. It runs only `renovate --version`; it does not yet accept repository URLs or credentials.
+The probe endpoints treat `repositoryId` as the stable name of an isolated Sandbox Durable Object. They expose only fixed platform tests for `renovate --version`, bounded cache backup/restore, and timeout termination; they do not accept repository URLs, arbitrary commands, or credentials.
 
 ## Renovate runtime
 

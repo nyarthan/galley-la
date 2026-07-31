@@ -6,6 +6,7 @@ import * as HttpServerResponse from "effect/unstable/http/HttpServerResponse";
 import CacheProbeWorkflow, { CacheProbeInput } from "./cache-probe-workflow.ts";
 import RenovateProbeWorkflow, { RenovateProbeInput } from "./renovate-probe-workflow.ts";
 import { ApiHostname, Database, Storage } from "./resources.ts";
+import TimeoutProbeWorkflow, { TimeoutProbeInput } from "./timeout-probe-workflow.ts";
 
 interface ProbeWorkflowInstance {
   readonly id: string;
@@ -25,6 +26,7 @@ interface WorkflowClient<Input> {
 
 export type ProbeWorkflowClient = WorkflowClient<RenovateProbeInput>;
 export type CacheProbeWorkflowClient = WorkflowClient<CacheProbeInput>;
+export type TimeoutProbeWorkflowClient = WorkflowClient<TimeoutProbeInput>;
 
 const methodNotAllowed = (allow: string) =>
   HttpServerResponse.empty({
@@ -72,6 +74,7 @@ export const handleRequest = (
   request: HttpServerRequest.HttpServerRequest,
   workflow?: ProbeWorkflowClient,
   cacheWorkflow?: CacheProbeWorkflowClient,
+  timeoutWorkflow?: TimeoutProbeWorkflowClient,
 ) =>
   Effect.gen(function* () {
     const url = new URL(request.url, "https://galley-la.internal");
@@ -109,6 +112,17 @@ export const handleRequest = (
       return yield* startWorkflow(request, cacheWorkflow, CacheProbeInput);
     }
 
+    if (url.pathname === "/platform/timeout-probes") {
+      if (request.method !== "POST") {
+        return methodNotAllowed("POST");
+      }
+      if (!timeoutWorkflow) {
+        return yield* HttpServerResponse.json({ error: "not_available" }, { status: 503 });
+      }
+
+      return yield* startWorkflow(request, timeoutWorkflow, TimeoutProbeInput);
+    }
+
     const probePrefix = "/platform/probes/";
     if (url.pathname.startsWith(probePrefix)) {
       if (request.method !== "GET") {
@@ -133,6 +147,18 @@ export const handleRequest = (
       return yield* workflowStatus(url.pathname.slice(cacheProbePrefix.length), cacheWorkflow);
     }
 
+    const timeoutProbePrefix = "/platform/timeout-probes/";
+    if (url.pathname.startsWith(timeoutProbePrefix)) {
+      if (request.method !== "GET") {
+        return methodNotAllowed("GET");
+      }
+      if (!timeoutWorkflow) {
+        return yield* HttpServerResponse.json({ error: "not_available" }, { status: 503 });
+      }
+
+      return yield* workflowStatus(url.pathname.slice(timeoutProbePrefix.length), timeoutWorkflow);
+    }
+
     return yield* HttpServerResponse.json({ error: "not_found" }, { status: 404 });
   });
 
@@ -147,13 +173,14 @@ export default class Api extends Cloudflare.Worker<Api>()(
   Effect.gen(function* () {
     const cacheProbes = yield* CacheProbeWorkflow;
     const probes = yield* RenovateProbeWorkflow;
+    const timeoutProbes = yield* TimeoutProbeWorkflow;
     yield* Cloudflare.D1.QueryDatabase(Database);
     yield* Cloudflare.R2.ReadWriteBucket(Storage);
 
     return {
       fetch: Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
-        return yield* handleRequest(request, probes, cacheProbes);
+        return yield* handleRequest(request, probes, cacheProbes, timeoutProbes);
       }),
     };
   }).pipe(
