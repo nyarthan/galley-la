@@ -41,6 +41,15 @@ importers:
         specifier: 4.0.0-beta.101
         version: 4.0.0-beta.101
     devDependencies:
+      '@cloudflare/workers-types':
+        specifier: 5.20260723.1
+        version: 5.20260723.1
+      '@effect/sql-sqlite-node':
+        specifier: 4.0.0-beta.101
+        version: 4.0.0-beta.101(effect@4.0.0-beta.101)
+      '@effect/vitest':
+        specifier: 4.0.0-beta.101
+        version: 4.0.0-beta.101(effect@4.0.0-beta.101)(vitest@4.1.10(@types/node@26.1.1)(vite@8.1.5(@types/node@26.1.1)(yaml@2.9.0)))
       '@nyarthan/tsconfig':
         specifier: 0.2.0
         version: 0.2.0(typescript@7.0.2)
@@ -186,6 +195,9 @@ packages:
     cpu: [x64]
     os: [win32]
 
+  '@cloudflare/workers-types@5.20260723.1':
+    resolution: {integrity: sha512-+P5tDo+ZjW5nmWq/zagLVIyV8U/mSk7n8n0mLUHjn3pOdY7kdEDmURUxvhwwYqLJ/VPnyMJPAYtZjHbqAnIpDg==}
+
   '@distilled.cloud/aws@0.29.1':
     resolution: {integrity: sha512-PyckEEQny1QyuLQwHnTprtirUysGKfdYIBn2hi7K7ZEHQ0DaPgOb5Snj7Jg1peRREKZmJ6GIKC7zBKogZQUVxA==}
     peerDependencies:
@@ -267,6 +279,11 @@ packages:
     peerDependencies:
       effect: ^4.0.0-beta.101
       ioredis: ^5.7.0
+
+  '@effect/sql-sqlite-node@4.0.0-beta.101':
+    resolution: {integrity: sha512-RLvbKeEPkU6GEocEalOnDbRcJb6ZMigVDMe1ECSj9H0SGeY/Zdxi8f9KX3v8tNJjav3toXCwZAl4vKZ0uZYewQ==}
+    peerDependencies:
+      effect: ^4.0.0-beta.101
 
   '@effect/vitest@4.0.0-beta.101':
     resolution: {integrity: sha512-F5Ur8pZYti0xkZFyb4hPZt8RrKQ1XBoC28ZkKxc7N1iPbhE9fWOvlWA1NC2XlN2wWG08yb5g5jR53LdOxjlhpQ==}
@@ -2092,6 +2109,8 @@ snapshots:
   '@cloudflare/workerd-windows-64@1.20260704.1':
     optional: true
 
+  '@cloudflare/workers-types@5.20260723.1': {}
+
   '@distilled.cloud/aws@0.29.1(effect@4.0.0-beta.101)':
     dependencies:
       '@aws-crypto/crc32': 5.2.0
@@ -2182,6 +2201,10 @@ snapshots:
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
+
+  '@effect/sql-sqlite-node@4.0.0-beta.101(effect@4.0.0-beta.101)':
+    dependencies:
+      effect: 4.0.0-beta.101
 
   '@effect/vitest@4.0.0-beta.101(effect@4.0.0-beta.101)(vitest@4.1.10(@types/node@26.1.1)(vite@8.1.5(@types/node@26.1.1)(yaml@2.9.0)))':
     dependencies:
