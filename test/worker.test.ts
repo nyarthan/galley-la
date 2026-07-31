@@ -2,13 +2,40 @@ import { assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
 import * as HttpServerRequest from "effect/unstable/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/unstable/http/HttpServerResponse";
-import { handleRequest, type ProbeWorkflowClient } from "../src/worker";
+import {
+  handleRequest,
+  type CacheProbeWorkflowClient,
+  type ProbeWorkflowClient,
+} from "../src/worker";
 
-const send = (path: string, init?: RequestInit, workflow?: ProbeWorkflowClient) =>
+const send = (
+  path: string,
+  init?: RequestInit,
+  workflow?: ProbeWorkflowClient,
+  cacheWorkflow?: CacheProbeWorkflowClient,
+) =>
   handleRequest(
     HttpServerRequest.fromWeb(new Request(`https://example.test${path}`, init)),
     workflow,
+    cacheWorkflow,
   ).pipe(Effect.map(HttpServerResponse.toWeb));
+
+const cacheProbeWorkflow: CacheProbeWorkflowClient = {
+  create: () =>
+    Effect.succeed({
+      id: "cache-probe-instance-1",
+      status: () => Effect.succeed({ status: "queued" }),
+    }),
+  get: (instanceId) =>
+    Effect.succeed({
+      id: instanceId,
+      status: () =>
+        Effect.succeed({
+          output: { outcome: "success" },
+          status: "complete",
+        }),
+    }),
+};
 
 const probeWorkflow: ProbeWorkflowClient = {
   create: () =>
@@ -76,6 +103,39 @@ describe("API Worker", () => {
 
       assert.strictEqual(response.status, 202);
       assert.deepStrictEqual(body, { instanceId: "probe-instance-1" });
+    }),
+  );
+
+  it.effect("starts and reports a cache probe", () =>
+    Effect.gen(function* () {
+      const started = yield* send(
+        "/platform/cache-probes",
+        {
+          body: JSON.stringify({ repositoryId: "github-repository-123" }),
+          headers: { "content-type": "application/json" },
+          method: "POST",
+        },
+        undefined,
+        cacheProbeWorkflow,
+      );
+      const startBody = yield* Effect.promise(() => started.json());
+      const status = yield* send(
+        "/platform/cache-probes/cache-probe-instance-1",
+        undefined,
+        undefined,
+        cacheProbeWorkflow,
+      );
+      const statusBody = yield* Effect.promise(() => status.json());
+
+      assert.strictEqual(started.status, 202);
+      assert.deepStrictEqual(startBody, {
+        instanceId: "cache-probe-instance-1",
+      });
+      assert.strictEqual(status.status, 200);
+      assert.deepStrictEqual(statusBody, {
+        output: { outcome: "success" },
+        status: "complete",
+      });
     }),
   );
 
