@@ -1,9 +1,7 @@
 import * as Cloudflare from "alchemy/Cloudflare";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import RepositorySandbox, { type CacheProbeSnapshot } from "./repository-sandbox.ts";
-import { Storage } from "./resources.ts";
+import RepositorySandbox from "./repository-sandbox.ts";
 
 export const CacheProbeInput = Schema.Struct({
   repositoryId: Schema.String.check(Schema.isMinLength(1)),
@@ -11,32 +9,27 @@ export const CacheProbeInput = Schema.Struct({
 
 export type CacheProbeInput = typeof CacheProbeInput.Type;
 
-const StoredCacheProbeSnapshot = Schema.Struct({
-  archiveBase64: Schema.String,
-  marker: Schema.String,
-  sizeBytes: Schema.Number,
-});
-
-type StoredCacheProbeSnapshot = typeof StoredCacheProbeSnapshot.Type;
-
 export interface CacheProbeSandbox<R> {
-  readonly createCacheProbeSnapshot: () => Effect.Effect<CacheProbeSnapshot, unknown, R>;
+  readonly createCacheProbeSnapshot: (
+    objectKey: string,
+  ) => Effect.Effect<
+    | { readonly outcome: "success"; readonly sizeBytes: number }
+    | { readonly message: string; readonly outcome: "failure" },
+    unknown,
+    R
+  >;
   readonly destroyRuntime: () => Effect.Effect<void, unknown, R>;
   readonly readCacheProbeMarker: () => Effect.Effect<string, unknown, R>;
   readonly restoreCacheProbeSnapshot: (
-    snapshot: CacheProbeSnapshot,
-  ) => Effect.Effect<void, unknown, R>;
+    objectKey: string,
+  ) => Effect.Effect<
+    | { readonly outcome: "cold" | "restored" }
+    | { readonly message: string; readonly outcome: "failure" },
+    unknown,
+    R
+  >;
   readonly writeCacheProbeMarker: (marker: string) => Effect.Effect<void, unknown, R>;
 }
-
-export interface CacheProbeStore<R> {
-  readonly get: (key: string) => Effect.Effect<Option.Option<string>, unknown, R>;
-  readonly put: (key: string, value: string) => Effect.Effect<unknown, unknown, R>;
-}
-
-export type OptionalCacheRestoreResult =
-  | { readonly outcome: "cold" }
-  | { readonly outcome: "restored" };
 
 export interface CacheProbeResult {
   readonly destinationCleanup: "destroyed" | "failed";
@@ -52,27 +45,6 @@ export interface CacheProbeResult {
 
 export const cacheProbeObjectKey = (instanceId: string): string =>
   `cache-probes/${instanceId}/snapshot.json`;
-
-export const decodeStoredCacheProbeSnapshot = (
-  value: Option.Option<string>,
-): Option.Option<StoredCacheProbeSnapshot> =>
-  Option.flatMap(value, (text) => {
-    try {
-      return Schema.decodeUnknownOption(StoredCacheProbeSnapshot)(JSON.parse(text));
-    } catch {
-      return Option.none();
-    }
-  });
-
-export const restoreOptionalCacheSnapshot = <R>(
-  snapshot: Option.Option<CacheProbeSnapshot>,
-  sandbox: CacheProbeSandbox<R>,
-): Effect.Effect<OptionalCacheRestoreResult, unknown, R> =>
-  Option.match(snapshot, {
-    onNone: () => Effect.succeed({ outcome: "cold" } as const),
-    onSome: (value) =>
-      sandbox.restoreCacheProbeSnapshot(value).pipe(Effect.as({ outcome: "restored" } as const)),
-  });
 
 const taskOptions = {
   retries: { delay: 0, limit: 0 },
@@ -90,16 +62,11 @@ const cleanupRuntime = <R>(name: string, sandbox: CacheProbeSandbox<R>) =>
     taskOptions,
   );
 
-export const runCacheProbe = <SandboxReq, StoreReq>(
+export const runCacheProbe = <R>(
   input: CacheProbeInput,
   instanceId: string,
-  getSandbox: (sandboxId: string) => CacheProbeSandbox<SandboxReq>,
-  store: CacheProbeStore<StoreReq>,
-): Effect.Effect<
-  CacheProbeResult,
-  never,
-  Cloudflare.Workflows.WorkflowStep | SandboxReq | StoreReq
-> =>
+  getSandbox: (sandboxId: string) => CacheProbeSandbox<R>,
+): Effect.Effect<CacheProbeResult, never, Cloudflare.Workflows.WorkflowStep | R> =>
   Effect.gen(function* () {
     const sourceSandboxId = `${input.repositoryId}:cache-source:${instanceId}`;
     const destinationSandboxId = `${input.repositoryId}:cache-restore:${instanceId}`;
@@ -116,21 +83,15 @@ export const runCacheProbe = <SandboxReq, StoreReq>(
         rollback: () => Effect.exit(source.destroyRuntime()).pipe(Effect.asVoid),
       },
     );
-    const snapshot = yield* Cloudflare.Workflows.task(
-      "create-cache-snapshot",
-      source.createCacheProbeSnapshot().pipe(Effect.orDie),
+    const snapshotCreation = yield* Cloudflare.Workflows.task(
+      "create-and-persist-cache-snapshot",
+      source.createCacheProbeSnapshot(snapshotObjectKey).pipe(Effect.orDie),
       taskOptions,
     );
-    yield* Cloudflare.Workflows.task(
-      "persist-cache-snapshot",
-      store
-        .put(
-          snapshotObjectKey,
-          JSON.stringify({ ...snapshot, marker } satisfies StoredCacheProbeSnapshot),
-        )
-        .pipe(Effect.orDie),
-      taskOptions,
-    );
+    if (snapshotCreation.outcome === "failure") {
+      yield* Effect.logError("Cache probe snapshot creation failed", snapshotCreation.message);
+      return yield* Effect.die("cache probe snapshot creation failed");
+    }
     const sourceCleanup = yield* cleanupRuntime("destroy-cache-source-runtime", source);
 
     // Cloudflare releases a Container Application slot asynchronously after
@@ -138,28 +99,21 @@ export const runCacheProbe = <SandboxReq, StoreReq>(
     // observed release lag during the one-instance platform spike.
     yield* Cloudflare.Workflows.sleep("wait-for-container-capacity-release", "20 seconds");
 
-    const storedSnapshot = yield* Cloudflare.Workflows.task(
-      "load-cache-snapshot",
-      store.get(snapshotObjectKey).pipe(
-        Effect.map(decodeStoredCacheProbeSnapshot),
-        Effect.flatMap(
-          Option.match({
-            onNone: () => Effect.die("persisted cache probe snapshot is unavailable"),
-            onSome: Effect.succeed,
-          }),
-        ),
-        Effect.orDie,
-      ),
-      taskOptions,
-    );
-    yield* Cloudflare.Workflows.task(
-      "restore-cache-snapshot",
-      destination.restoreCacheProbeSnapshot(storedSnapshot).pipe(Effect.orDie),
+    const restoreOutcome = yield* Cloudflare.Workflows.task(
+      "load-and-restore-cache-snapshot",
+      destination.restoreCacheProbeSnapshot(snapshotObjectKey).pipe(Effect.orDie),
       {
         ...taskOptions,
         rollback: () => Effect.exit(destination.destroyRuntime()).pipe(Effect.asVoid),
       },
     );
+    if (restoreOutcome.outcome === "failure") {
+      yield* Effect.logError("Cache probe snapshot restore failed", restoreOutcome.message);
+      return yield* Effect.die("cache probe snapshot restore failed");
+    }
+    if (restoreOutcome.outcome === "cold") {
+      return yield* Effect.die("persisted cache probe snapshot is unavailable");
+    }
     const restoredMarker = yield* Cloudflare.Workflows.task(
       "verify-cache-marker",
       destination.readCacheProbeMarker().pipe(Effect.orDie),
@@ -180,7 +134,7 @@ export const runCacheProbe = <SandboxReq, StoreReq>(
       marker,
       outcome: "success",
       restoredMarker,
-      sizeBytes: snapshot.sizeBytes,
+      sizeBytes: snapshotCreation.sizeBytes,
       snapshotObjectKey,
       sourceCleanup,
       sourceSandboxId,
@@ -191,20 +145,6 @@ export default class CacheProbeWorkflow extends Cloudflare.Workflow<CacheProbeWo
   "CacheProbeWorkflow",
   Effect.gen(function* () {
     const sandboxes = yield* RepositorySandbox;
-    const bucket = yield* Cloudflare.R2.ReadWriteBucket(Storage);
-    const store = {
-      get: (key: string) =>
-        bucket
-          .get(key)
-          .pipe(
-            Effect.flatMap((object) =>
-              object === null
-                ? Effect.succeed(Option.none())
-                : object.text().pipe(Effect.map(Option.some)),
-            ),
-          ),
-      put: (key: string, value: string) => bucket.put(key, value),
-    };
 
     return Effect.fn(function* (unknownInput: CacheProbeInput) {
       const input = yield* Schema.decodeUnknownEffect(CacheProbeInput)(unknownInput).pipe(
@@ -212,12 +152,9 @@ export default class CacheProbeWorkflow extends Cloudflare.Workflow<CacheProbeWo
       );
       const event = yield* Cloudflare.Workflows.WorkflowEvent;
 
-      return yield* runCacheProbe(
-        input,
-        event.instanceId,
-        (sandboxId) => sandboxes.getByName(sandboxId),
-        store,
+      return yield* runCacheProbe(input, event.instanceId, (sandboxId) =>
+        sandboxes.getByName(sandboxId),
       );
     });
-  }).pipe(Effect.provide(Cloudflare.R2.ReadWriteBucketBinding)),
+  }),
 ) {}

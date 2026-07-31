@@ -1,7 +1,11 @@
 import * as Cloudflare from "alchemy/Cloudflare";
+import * as Cause from "effect/Cause";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { NormalRenovateRuntime } from "./renovate-runtime.ts";
+import { Storage } from "./resources.ts";
 import {
   makeSandboxApi,
   type CreateArchiveResult,
@@ -101,6 +105,56 @@ export const makeCacheProbe = <E, R>(sandbox: SandboxCacheApi<E, R>) => ({
     sandbox.writeFile(CACHE_PROBE_MARKER, marker, "utf-8").pipe(Effect.asVoid),
 });
 
+const StoredCacheProbeSnapshot = Schema.Struct({
+  archiveBase64: Schema.String,
+  sizeBytes: Schema.Number,
+});
+
+export interface CacheProbeOperations<E, R> {
+  readonly createSnapshot: () => Effect.Effect<CacheProbeSnapshot, E, R>;
+  readonly readMarker: () => Effect.Effect<string, E, R>;
+  readonly restoreSnapshot: (snapshot: CacheProbeSnapshot) => Effect.Effect<unknown, E, R>;
+  readonly writeMarker: (marker: string) => Effect.Effect<unknown, E, R>;
+}
+
+export interface CacheProbeStore<E, R> {
+  readonly get: (key: string) => Effect.Effect<Option.Option<string>, E, R>;
+  readonly put: (key: string, value: string) => Effect.Effect<unknown, E, R>;
+}
+
+export const decodeCacheProbeSnapshot = (
+  value: Option.Option<string>,
+): Option.Option<CacheProbeSnapshot> =>
+  Option.flatMap(value, (text) => {
+    try {
+      return Schema.decodeUnknownOption(StoredCacheProbeSnapshot)(JSON.parse(text));
+    } catch {
+      return Option.none();
+    }
+  });
+
+export const makePersistedCacheProbe = <CacheE, CacheR, StoreE, StoreR>(
+  cache: CacheProbeOperations<CacheE, CacheR>,
+  store: CacheProbeStore<StoreE, StoreR>,
+) => ({
+  createSnapshot: (objectKey: string) =>
+    Effect.gen(function* () {
+      const snapshot = yield* cache.createSnapshot();
+      yield* store.put(objectKey, JSON.stringify(snapshot));
+      return { sizeBytes: snapshot.sizeBytes };
+    }),
+  restoreSnapshot: (objectKey: string) =>
+    Effect.gen(function* () {
+      const stored = yield* store.get(objectKey);
+      const snapshot = decodeCacheProbeSnapshot(stored);
+      if (Option.isNone(snapshot)) {
+        return "cold" as const;
+      }
+      yield* cache.restoreSnapshot(snapshot.value);
+      return "restored" as const;
+    }),
+});
+
 export interface RenovateVersionProcessStatus {
   readonly exitCode: number | undefined;
   readonly processId: string;
@@ -172,16 +226,40 @@ export const renovateVersionFrom = Effect.fn(function* (result: {
 export default class RepositorySandbox extends Cloudflare.DurableObject<RepositorySandbox>()(
   "RepositorySandbox",
   Effect.gen(function* () {
+    const bucket = yield* Cloudflare.R2.ReadWriteBucket(Storage);
     const runtime = yield* NormalRenovateRuntime;
 
     return Effect.gen(function* () {
       const { fetch } = yield* runtime.getTcpPort(3000);
       const sandbox = makeSandboxApi(fetch);
       const cacheProbe = makeCacheProbe(sandbox);
+      const persistedCacheProbe = makePersistedCacheProbe(cacheProbe, {
+        get: (key) =>
+          bucket
+            .get(key)
+            .pipe(
+              Effect.flatMap((object) =>
+                object === null
+                  ? Effect.succeed(Option.none())
+                  : object.text().pipe(Effect.map(Option.some)),
+              ),
+            ),
+        put: (key, value) => bucket.put(key, value),
+      });
       const versionProcess = makeRenovateVersionProcess(sandbox);
 
       return {
-        createCacheProbeSnapshot: cacheProbe.createSnapshot,
+        createCacheProbeSnapshot: (objectKey: string) =>
+          Effect.exit(persistedCacheProbe.createSnapshot(objectKey)).pipe(
+            Effect.map((exit) =>
+              exit._tag === "Success"
+                ? { outcome: "success" as const, sizeBytes: exit.value.sizeBytes }
+                : {
+                    message: Cause.pretty(exit.cause),
+                    outcome: "failure" as const,
+                  },
+            ),
+          ),
         destroyRuntime: () => runtime.destroy(),
         readCacheProbeMarker: cacheProbe.readMarker,
         renovateVersion: () =>
@@ -190,17 +268,28 @@ export default class RepositorySandbox extends Cloudflare.DurableObject<Reposito
             .pipe(Effect.flatMap(renovateVersionFrom)),
         renovateVersionLogs: versionProcess.logs,
         renovateVersionStatus: versionProcess.status,
-        restoreCacheProbeSnapshot: cacheProbe.restoreSnapshot,
+        restoreCacheProbeSnapshot: (objectKey: string) =>
+          Effect.exit(persistedCacheProbe.restoreSnapshot(objectKey)).pipe(
+            Effect.map((exit) =>
+              exit._tag === "Success"
+                ? { outcome: exit.value }
+                : {
+                    message: Cause.pretty(exit.cause),
+                    outcome: "failure" as const,
+                  },
+            ),
+          ),
         startRenovateVersion: versionProcess.start,
         terminateRenovateVersion: versionProcess.terminate,
         writeCacheProbeMarker: cacheProbe.writeMarker,
       };
     });
   }).pipe(
-    Effect.provide(
+    Effect.provide([
       Cloudflare.Containers.layer(NormalRenovateRuntime, {
         enableInternet: true,
       }),
-    ),
+      Cloudflare.R2.ReadWriteBucketBinding,
+    ]),
   ),
 ) {}

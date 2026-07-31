@@ -24,6 +24,22 @@ Observed on 2026-07-31 with `NormalRenovateRuntime` configured as `standard-3` w
 - Do not broadly retry process execution or arbitrary RPC failures; a lost response after process start may otherwise duplicate execution.
 - Preserve the final low-level allocation error for later Failure Category classification.
 
+## Cache backup and restore
+
+The deployed cache probe successfully:
+
+1. wrote a unique marker under `/workspace/cache`;
+2. created a 4 KiB squashfs archive through Sandbox supervisor `0.12.4`;
+3. persisted the snapshot in R2;
+4. destroyed the source runtime;
+5. restored the snapshot into a distinct repository-scoped sandbox identity;
+6. verified the marker; and
+7. destroyed the destination runtime.
+
+The probe stores a base64-encoded archive in a JSON R2 object and enforces an 8 MiB archive limit. This is intentionally bounded platform-proof code, not the production cache transfer design. Real Renovate caches can exceed Worker/RPC payload limits and must use direct streaming or presigned R2 transfers. Missing or malformed snapshot objects decode as an absent snapshot and continue cold.
+
+With the current Alchemy Container Durable Object integration, the R2 transfer is owned by the repository Durable Object so archive bytes do not cross the Workflow RPC boundary and no R2 credentials enter the container.
+
 ## Background process control
 
 The deployed Sandbox supervisor supports the required restricted lifecycle through:

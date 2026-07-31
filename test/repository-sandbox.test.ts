@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import {
   CACHE_PROBE_ARCHIVE,
   CACHE_PROBE_MARKER,
@@ -7,6 +8,7 @@ import {
   CACHE_ROOT,
   CacheSnapshotTooLarge,
   makeCacheProbe,
+  makePersistedCacheProbe,
   makeRenovateVersionProcess,
   RENOVATE_VERSION_COMMAND,
   RENOVATE_VERSION_TIMEOUT_MS,
@@ -146,6 +148,48 @@ describe("Repository Sandbox", () => {
         `restore:${CACHE_ROOT}:${CACHE_PROBE_ARCHIVE}`,
         `read:${CACHE_PROBE_MARKER}:utf-8`,
       ]);
+    }),
+  );
+
+  it.effect("persists snapshots and ignores missing or corrupt R2 objects", () =>
+    Effect.gen(function* () {
+      const objects = new Map<string, string>();
+      const restored: string[] = [];
+      const cache = {
+        createSnapshot: () =>
+          Effect.succeed({
+            archiveBase64: "c3F1YXNoZnM=",
+            sizeBytes: 4096,
+          }),
+        readMarker: () => Effect.succeed("marker"),
+        restoreSnapshot: (snapshot: {
+          readonly archiveBase64: string;
+          readonly sizeBytes: number;
+        }) =>
+          Effect.sync(() => {
+            restored.push(snapshot.archiveBase64);
+          }),
+        writeMarker: () => Effect.void,
+      };
+      const persisted = makePersistedCacheProbe(cache, {
+        get: (key) => Effect.succeed(Option.fromUndefinedOr(objects.get(key))),
+        put: (key, value) =>
+          Effect.sync(() => {
+            objects.set(key, value);
+          }),
+      });
+
+      const created = yield* persisted.createSnapshot("cache/snapshot.json");
+      const restoredOutcome = yield* persisted.restoreSnapshot("cache/snapshot.json");
+      const missingOutcome = yield* persisted.restoreSnapshot("cache/missing");
+      objects.set("cache/corrupt", "not json");
+      const corruptOutcome = yield* persisted.restoreSnapshot("cache/corrupt");
+
+      assert.deepStrictEqual(created, { sizeBytes: 4096 });
+      assert.strictEqual(restoredOutcome, "restored");
+      assert.strictEqual(missingOutcome, "cold");
+      assert.strictEqual(corruptOutcome, "cold");
+      assert.deepStrictEqual(restored, ["c3F1YXNoZnM="]);
     }),
   );
 
