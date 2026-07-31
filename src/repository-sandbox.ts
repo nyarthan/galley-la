@@ -26,6 +26,9 @@ export class RuntimeCommandError extends Data.TaggedError("RuntimeCommandError")
 
 export const RENOVATE_VERSION_COMMAND = "renovate --version";
 export const RENOVATE_VERSION_TIMEOUT_MS = 30_000;
+export const RENOVATE_RUN_COMMAND = "renovate --config-file=/workspace/renovate-config.cjs";
+export const RENOVATE_RUN_CONFIG_PATH = "/workspace/renovate-config.cjs";
+export const RENOVATE_RUN_TIMEOUT_MS = 45 * 60 * 1000;
 export const TIMEOUT_PROBE_COMMAND = "sleep 60";
 export const TIMEOUT_PROBE_SUPERVISOR_TIMEOUT_MS = 60_000;
 
@@ -35,6 +38,10 @@ export const CACHE_PROBE_ARCHIVE = "/var/backups/cache-probe.sqsh";
 export const CACHE_PROBE_MAX_ARCHIVE_BYTES = 8 * 1024 * 1024;
 export const CACHE_PROBE_SNAPSHOT_FORMAT_VERSION = 1;
 export const CACHE_PROBE_SNAPSHOT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+export class InvalidGitHubRepositoryName extends Data.TaggedError("InvalidGitHubRepositoryName")<{
+  readonly repository: string;
+}> {}
 
 export class CacheSnapshotTooLarge extends Data.TaggedError("CacheSnapshotTooLarge")<{
   readonly maxBytes: number;
@@ -245,6 +252,66 @@ export const makeRestrictedProcess = <E, R>(
   terminate: (processId: string) => sandbox.killProcess(processId).pipe(Effect.asVoid),
 });
 
+export interface RepositoryRenovateInput {
+  readonly repository: string;
+  readonly token: string;
+}
+
+const isGitHubRepositoryName = (repository: string): boolean => {
+  const [owner, name, ...rest] = repository.split("/");
+  return (
+    rest.length === 0 &&
+    owner !== undefined &&
+    name !== undefined &&
+    owner.length >= 1 &&
+    owner.length <= 39 &&
+    name.length >= 1 &&
+    name.length <= 100 &&
+    /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/u.test(owner) &&
+    /^[A-Za-z0-9_.-]+$/u.test(name) &&
+    name !== "." &&
+    name !== ".."
+  );
+};
+
+export const makeRepositoryRenovateProcess = <E, R>(
+  sandbox: SandboxProcessApi<E, R> & Pick<SandboxCacheApi<E, R>, "writeFile">,
+) => {
+  const process = makeRestrictedProcess(sandbox, RENOVATE_RUN_COMMAND, RENOVATE_RUN_TIMEOUT_MS);
+
+  return {
+    ...process,
+    start: (input: RepositoryRenovateInput) =>
+      Effect.gen(function* () {
+        if (!isGitHubRepositoryName(input.repository)) {
+          return yield* new InvalidGitHubRepositoryName({
+            repository: input.repository,
+          });
+        }
+        const configuration = `module.exports = ${JSON.stringify(
+          {
+            autodiscover: false,
+            cacheDir: "/workspace/cache/renovate",
+            containerbaseDir: "/workspace/cache/containerbase",
+            onboarding: true,
+            platform: "github",
+            repositories: [input.repository],
+            repositoryCache: "enabled",
+            requireConfig: "required",
+          },
+          undefined,
+          2,
+        )};\n`;
+        yield* sandbox.writeFile(RENOVATE_RUN_CONFIG_PATH, configuration, "utf-8");
+        const started = yield* sandbox.startProcess(RENOVATE_RUN_COMMAND, {
+          env: { RENOVATE_TOKEN: input.token },
+          timeoutMs: RENOVATE_RUN_TIMEOUT_MS,
+        });
+        return started.processId;
+      }),
+  };
+};
+
 export const makeRenovateVersionProcess = <E, R>(sandbox: SandboxProcessApi<E, R>) =>
   makeRestrictedProcess(sandbox, RENOVATE_VERSION_COMMAND, RENOVATE_VERSION_TIMEOUT_MS);
 
@@ -297,6 +364,7 @@ export default class RepositorySandbox extends Cloudflare.DurableObject<Reposito
           ttlMs: CACHE_PROBE_SNAPSHOT_TTL_MS,
         },
       );
+      const renovateProcess = makeRepositoryRenovateProcess(sandbox);
       const timeoutProcess = makeTimeoutProbeProcess(sandbox);
       const versionProcess = makeRenovateVersionProcess(sandbox);
 
@@ -323,6 +391,8 @@ export default class RepositorySandbox extends Cloudflare.DurableObject<Reposito
           sandbox
             .execute(RENOVATE_VERSION_COMMAND, RENOVATE_VERSION_TIMEOUT_MS)
             .pipe(Effect.flatMap(renovateVersionFrom)),
+        renovateLogs: renovateProcess.logs,
+        renovateStatus: renovateProcess.status,
         renovateVersionLogs: versionProcess.logs,
         renovateVersionStatus: versionProcess.status,
         restoreCacheProbeSnapshot: (objectKey: string) =>
@@ -336,8 +406,10 @@ export default class RepositorySandbox extends Cloudflare.DurableObject<Reposito
                   },
             ),
           ),
+        startRenovate: renovateProcess.start,
         startRenovateVersion: versionProcess.start,
         startTimeoutProbe: timeoutProcess.start,
+        terminateRenovate: renovateProcess.terminate,
         terminateRenovateVersion: versionProcess.terminate,
         terminateTimeoutProbe: timeoutProcess.terminate,
         timeoutProbeLogs: timeoutProcess.logs,

@@ -37,6 +37,11 @@ export interface GitHubInstallation {
   readonly suspendedAt: string | null;
 }
 
+export interface GitHubInstallationToken {
+  readonly expiresAt: string;
+  readonly token: Redacted.Redacted<string>;
+}
+
 export interface GitHubRepository {
   readonly archived: boolean;
   readonly defaultBranch: string;
@@ -150,19 +155,26 @@ export const makeGitHubApi = <E, R>(transport: GitHubApiTransport<E, R>, private
       Effect.flatMap((body) => Effect.try(() => parseInstallation(body))),
     );
 
-  const installationToken = (installationId: number) =>
-    appRequest("POST", `/app/installations/${installationId}/access_tokens`, {}).pipe(
+  const installationToken = (installationId: number, repositoryIds?: readonly number[]) =>
+    appRequest(
+      "POST",
+      `/app/installations/${installationId}/access_tokens`,
+      repositoryIds === undefined ? {} : { repository_ids: repositoryIds },
+    ).pipe(
       Effect.flatMap((body) =>
         Effect.try(() => {
           const source = object(body, "installation token");
-          return Redacted.make(string(source["token"], "installation token"));
+          return {
+            expiresAt: string(source["expires_at"], "installation token expiration"),
+            token: Redacted.make(string(source["token"], "installation token")),
+          } satisfies GitHubInstallationToken;
         }),
       ),
     );
 
   const repositories = (installationId: number) =>
     Effect.gen(function* () {
-      const token = yield* installationToken(installationId);
+      const { token } = yield* installationToken(installationId);
       const result: GitHubRepository[] = [];
       for (let page = 1; ; page += 1) {
         const response = yield* transport({
@@ -190,5 +202,8 @@ export const makeGitHubApi = <E, R>(transport: GitHubApiTransport<E, R>, private
       return result;
     });
 
-  return { installation, repositories } as const;
+  const repositoryToken = (installationId: number, repositoryId: number) =>
+    installationToken(installationId, [repositoryId]);
+
+  return { installation, repositories, repositoryToken } as const;
 };

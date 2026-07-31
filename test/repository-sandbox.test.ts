@@ -9,10 +9,15 @@ import {
   CACHE_PROBE_SNAPSHOT_TTL_MS,
   CACHE_ROOT,
   CacheSnapshotTooLarge,
+  InvalidGitHubRepositoryName,
   makeCacheProbe,
   makePersistedCacheProbe,
   makeRenovateVersionProcess,
+  makeRepositoryRenovateProcess,
   makeTimeoutProbeProcess,
+  RENOVATE_RUN_COMMAND,
+  RENOVATE_RUN_CONFIG_PATH,
+  RENOVATE_RUN_TIMEOUT_MS,
   RENOVATE_VERSION_COMMAND,
   RENOVATE_VERSION_TIMEOUT_MS,
   renovateVersionFrom,
@@ -93,6 +98,68 @@ describe("Repository Sandbox", () => {
         stdout: "43.279.0\n",
       });
       assert.deepStrictEqual(terminated, ["process-1"]);
+    }),
+  );
+
+  it.effect("starts a repository-scoped Renovate process without embedding its token", () =>
+    Effect.gen(function* () {
+      const writes: Array<{ content: string; path: string }> = [];
+      let started:
+        | {
+            command: string;
+            env: Readonly<Record<string, string>> | undefined;
+            timeoutMs: number | undefined;
+          }
+        | undefined;
+      const api: SandboxProcessApi<never, never> &
+        Pick<SandboxCacheApi<never, never>, "writeFile"> = {
+        getProcess: () => Effect.die("not used"),
+        getProcessLogs: () => Effect.die("not used"),
+        killProcess: () => Effect.die("not used"),
+        startProcess: (command, options) =>
+          Effect.sync(() => {
+            started = {
+              command,
+              env: options?.env,
+              timeoutMs: options?.timeoutMs,
+            };
+            return {
+              command,
+              processId: "renovate-process-1",
+              success: true,
+              timestamp: "2026-07-31T00:00:00.000Z",
+            };
+          }),
+        writeFile: (path, content) =>
+          Effect.sync(() => {
+            writes.push({ content, path });
+            return {
+              path,
+              success: true,
+              timestamp: "2026-07-31T00:00:00.000Z",
+            };
+          }),
+      };
+      const renovate = makeRepositoryRenovateProcess(api);
+
+      const processId = yield* renovate.start({
+        repository: "nyarthan/galley-la-testing",
+        token: "installation-token",
+      });
+      const invalid = yield* renovate
+        .start({ repository: "owner/repo; env", token: "secret" })
+        .pipe(Effect.flip);
+
+      assert.strictEqual(processId, "renovate-process-1");
+      assert.instanceOf(invalid, InvalidGitHubRepositoryName);
+      assert.strictEqual(writes[0]?.path, RENOVATE_RUN_CONFIG_PATH);
+      assert.include(writes[0]?.content ?? "", '"nyarthan/galley-la-testing"');
+      assert.notInclude(writes[0]?.content ?? "", "installation-token");
+      assert.deepStrictEqual(started, {
+        command: RENOVATE_RUN_COMMAND,
+        env: { RENOVATE_TOKEN: "installation-token" },
+        timeoutMs: RENOVATE_RUN_TIMEOUT_MS,
+      });
     }),
   );
 
