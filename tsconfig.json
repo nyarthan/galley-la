@@ -1,0 +1,12 @@
+{
+  "extends": [
+    "@nyarthan/tsconfig/base",
+    "@nyarthan/tsconfig/environment/node",
+    "@nyarthan/tsconfig/module/bundler",
+    "@nyarthan/tsconfig/emit/no-emit"
+  ],
+  "compilerOptions": {
+    "skipLibCheck": true
+  },
+  "include": ["alchemy.run.ts", "src/**/*.ts", "test/**/*.ts"]
+}

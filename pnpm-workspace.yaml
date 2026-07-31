@@ -1,0 +1,12 @@
+packages:
+  - .
+
+configDependencies:
+  '@nyarthan/pnpm-plugin-base': 0.1.0
+
+minimumReleaseAgeStrict: true
+
+allowBuilds:
+  esbuild: true
+  msgpackr-extract: false
+  workerd: true
