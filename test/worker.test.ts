@@ -7,6 +7,7 @@ import {
   type CacheProbeWorkflowClient,
   type ProbeWorkflowClient,
   type RepositoryCatalog,
+  type RunControl,
   type TimeoutProbeWorkflowClient,
 } from "../src/worker";
 
@@ -17,6 +18,7 @@ const send = (
   cacheWorkflow?: CacheProbeWorkflowClient,
   timeoutWorkflow?: TimeoutProbeWorkflowClient,
   repositories?: RepositoryCatalog,
+  runs?: RunControl,
 ) =>
   handleRequest(
     HttpServerRequest.fromWeb(new Request(`https://example.test${path}`, init)),
@@ -24,6 +26,7 @@ const send = (
     cacheWorkflow,
     timeoutWorkflow,
     repositories,
+    runs,
   ).pipe(Effect.map(HttpServerResponse.toWeb));
 
 const cacheProbeWorkflow: CacheProbeWorkflowClient = {
@@ -134,6 +137,35 @@ describe("API Worker", () => {
             githubRepositoryId: 1,
           },
         ],
+      });
+    }),
+  );
+
+  it.effect("starts a repository run", () =>
+    Effect.gen(function* () {
+      const response = yield* send(
+        "/repositories/1318446157/runs",
+        { method: "POST" },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          get: () => Effect.succeed(undefined),
+          start: (repositoryId) =>
+            Effect.succeed(
+              repositoryId === 1318446157
+                ? { runId: "run-1", workflowInstanceId: "workflow-1" }
+                : undefined,
+            ),
+        },
+      );
+      const body = yield* Effect.promise(() => response.json());
+
+      assert.strictEqual(response.status, 202);
+      assert.deepStrictEqual(body, {
+        runId: "run-1",
+        workflowInstanceId: "workflow-1",
       });
     }),
   );

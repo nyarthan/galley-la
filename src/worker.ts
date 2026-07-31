@@ -19,6 +19,7 @@ import {
 import { makeGitHubReconciliationStore } from "./github-store.ts";
 import type { GitHubWebhookQueueMessage } from "./github-webhook.ts";
 import RenovateProbeWorkflow, { RenovateProbeInput } from "./renovate-probe-workflow.ts";
+import RepositoryRunWorkflow, { RepositoryRunInput } from "./repository-run-workflow.ts";
 import {
   ApiHostname,
   Database,
@@ -47,6 +48,19 @@ interface WorkflowClient<Input> {
 export type ProbeWorkflowClient = WorkflowClient<RenovateProbeInput>;
 export type CacheProbeWorkflowClient = WorkflowClient<CacheProbeInput>;
 export type TimeoutProbeWorkflowClient = WorkflowClient<TimeoutProbeInput>;
+
+export type RepositoryRunWorkflowClient = WorkflowClient<RepositoryRunInput>;
+
+export interface RunControl<R = never> {
+  readonly get: (runId: string) => Effect.Effect<unknown, never, R>;
+  readonly start: (
+    githubRepositoryId: number,
+  ) => Effect.Effect<
+    { readonly runId: string; readonly workflowInstanceId: string } | undefined,
+    never,
+    R
+  >;
+}
 
 export interface RepositoryCatalog<R = never> {
   readonly list: () => Effect.Effect<readonly unknown[], never, R>;
@@ -100,6 +114,7 @@ export const handleRequest = <RepositoryR = never>(
   cacheWorkflow?: CacheProbeWorkflowClient,
   timeoutWorkflow?: TimeoutProbeWorkflowClient,
   repositories?: RepositoryCatalog<RepositoryR>,
+  runs?: RunControl<RepositoryR>,
 ) =>
   Effect.gen(function* () {
     const url = new URL(request.url, "https://galley-la.internal");
@@ -123,6 +138,27 @@ export const handleRequest = <RepositoryR = never>(
         return yield* HttpServerResponse.json({ error: "not_available" }, { status: 503 });
       }
       return yield* HttpServerResponse.json({ repositories: yield* repositories.list() });
+    }
+
+    const repositoryRunMatch = url.pathname.match(/^\/repositories\/(\d+)\/runs$/u);
+    if (repositoryRunMatch) {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      if (!runs) {
+        return yield* HttpServerResponse.json({ error: "not_available" }, { status: 503 });
+      }
+      const started = yield* runs.start(Number(repositoryRunMatch[1]));
+      return started === undefined
+        ? yield* HttpServerResponse.json({ error: "repository_not_runnable" }, { status: 409 })
+        : yield* HttpServerResponse.json(started, { status: 202 });
+    }
+
+    const runMatch = url.pathname.match(/^\/runs\/([^/]+)$/u);
+    if (runMatch) {
+      if (request.method !== "GET") return methodNotAllowed("GET");
+      if (!runs) {
+        return yield* HttpServerResponse.json({ error: "not_available" }, { status: 503 });
+      }
+      return yield* HttpServerResponse.json(yield* runs.get(runMatch[1] ?? ""));
     }
 
     if (url.pathname === "/platform/probes") {
@@ -211,6 +247,7 @@ export default class Api extends Cloudflare.Worker<Api>()(
   Effect.gen(function* () {
     const cacheProbes = yield* CacheProbeWorkflow;
     const probes = yield* RenovateProbeWorkflow;
+    const repositoryRuns = yield* RepositoryRunWorkflow;
     const timeoutProbes = yield* TimeoutProbeWorkflow;
     const environment = yield* Cloudflare.Workers.WorkerEnvironment;
     const database = yield* Cloudflare.D1.QueryDatabase(Database);
@@ -318,21 +355,74 @@ export default class Api extends Cloudflare.Worker<Api>()(
     return {
       fetch: Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
-        return yield* handleRequest(request, probes, cacheProbes, timeoutProbes, {
-          list: () =>
-            database
-              .prepare(
-                `SELECT github_repository_id AS githubRepositoryId,
+        return yield* handleRequest(
+          request,
+          probes,
+          cacheProbes,
+          timeoutProbes,
+          {
+            list: () =>
+              database
+                .prepare(
+                  `SELECT github_repository_id AS githubRepositoryId,
                         github_installation_id AS githubInstallationId,
                         owner, name, full_name AS fullName,
                         default_branch AS defaultBranch,
                         enabled, is_private AS isPrivate,
                         is_archived AS isArchived, updated_at AS updatedAt
                  FROM repositories ORDER BY owner, name`,
-              )
-              .all()
-              .pipe(Effect.map((result) => result.results)),
-        });
+                )
+                .all()
+                .pipe(Effect.map((result) => result.results)),
+          },
+          {
+            get: (runId) =>
+              database
+                .prepare(
+                  `SELECT r.*, a.id AS attempt_id, a.status AS attempt_status,
+                        a.exit_code, a.failure_category, a.log_object_key
+                 FROM runs r LEFT JOIN attempts a ON a.run_id = r.id
+                 WHERE r.id = ? ORDER BY a.attempt_number DESC LIMIT 1`,
+                )
+                .bind(runId)
+                .first(),
+            start: (githubRepositoryId) =>
+              Effect.gen(function* () {
+                const repository = yield* database
+                  .prepare(
+                    `SELECT github_repository_id FROM repositories
+                   WHERE github_repository_id = ? AND enabled = 1 AND is_archived = 0`,
+                  )
+                  .bind(githubRepositoryId)
+                  .first();
+                const active = yield* database
+                  .prepare(
+                    `SELECT id FROM runs WHERE github_repository_id = ?
+                   AND status IN ('pending', 'running')`,
+                  )
+                  .bind(githubRepositoryId)
+                  .first();
+                if (repository === null || active !== null) return undefined;
+                const runId = crypto.randomUUID();
+                yield* database
+                  .prepare(
+                    `INSERT INTO runs
+                    (id, github_repository_id, trigger, dry_run, status)
+                   VALUES (?, ?, 'manual', 0, 'pending')`,
+                  )
+                  .bind(runId, githubRepositoryId)
+                  .run();
+                const instance = yield* repositoryRuns.create({
+                  params: { runId },
+                  retention: {
+                    errorRetention: "30 days",
+                    successRetention: "7 days",
+                  },
+                });
+                return { runId, workflowInstanceId: instance.id };
+              }),
+          },
+        );
       }),
     };
   }).pipe(
