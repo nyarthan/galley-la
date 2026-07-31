@@ -65,6 +65,10 @@ A second real run restored the repository Cache Snapshot, completed successfully
 
 The API Worker has a Cloudflare Cron Trigger every 15 minutes. Each fire atomically claims due Enabled Repositories without an active run, advances `next_run_at` from the scheduled fire time, and starts a Repository Run Workflow. Schedule advancement is independent of run success, preventing a failing repository from remaining continuously due. The current dispatcher limit is one repository per fire because the Container Application currently permits one concurrent instance.
 
+The same cron reconciles active runs older than one hour. It terminates a still-running Workflow when present and records `orchestration_timeout`, preventing stale D1 rows from permanently blocking a repository.
+
+Verified GitHub webhook events can accelerate, but not directly execute, a run. A default-branch push, merged pull request into the default branch, or Dependency Dashboard edit moves `next_run_at` forward to five minutes after receipt. Cron still owns bounded dispatch and overlap prevention, while repeated webhook deliveries only converge on the same earlier due time.
+
 ## Background process control
 
 The deployed Sandbox supervisor supports the required restricted lifecycle through:
