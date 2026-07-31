@@ -59,6 +59,12 @@ Cloudflare Workflow status is authoritative for orchestration health. D1 can rem
 
 Container allocation uses bounded, jittered exponential backoff only for typed `NoContainerInstanceError` and `ContainerRateLimitedError`. Renovate execution and unrelated RPC/API failures are not retried.
 
+A second real run restored the repository Cache Snapshot, completed successfully, updated the snapshot, persisted logs, and destroyed its runtime. This confirms the recurring path uses cache state across distinct Run Attempts rather than only the synthetic cache probe.
+
+## Scheduled dispatch
+
+The API Worker has a Cloudflare Cron Trigger every 15 minutes. Each fire atomically claims due Enabled Repositories without an active run, advances `next_run_at` from the scheduled fire time, and starts a Repository Run Workflow. Schedule advancement is independent of run success, preventing a failing repository from remaining continuously due. The current dispatcher limit is one repository per fire because the Container Application currently permits one concurrent instance.
+
 ## Background process control
 
 The deployed Sandbox supervisor supports the required restricted lifecycle through:
