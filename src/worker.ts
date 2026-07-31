@@ -52,6 +52,7 @@ export type TimeoutProbeWorkflowClient = WorkflowClient<TimeoutProbeInput>;
 export type RepositoryRunWorkflowClient = WorkflowClient<RepositoryRunInput>;
 
 export interface RunControl<R = never> {
+  readonly cancel: (runId: string) => Effect.Effect<void, never, R>;
   readonly get: (runId: string) => Effect.Effect<unknown, never, R>;
   readonly start: (
     githubRepositoryId: number,
@@ -150,6 +151,16 @@ export const handleRequest = <RepositoryR = never>(
       return started === undefined
         ? yield* HttpServerResponse.json({ error: "repository_not_runnable" }, { status: 409 })
         : yield* HttpServerResponse.json(started, { status: 202 });
+    }
+
+    const cancelRunMatch = url.pathname.match(/^\/runs\/([^/]+)\/cancel$/u);
+    if (cancelRunMatch) {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      if (!runs) {
+        return yield* HttpServerResponse.json({ error: "not_available" }, { status: 503 });
+      }
+      yield* runs.cancel(cancelRunMatch[1] ?? "");
+      return yield* HttpServerResponse.json({ status: "cancelled" });
     }
 
     const runMatch = url.pathname.match(/^\/runs\/([^/]+)$/u);
@@ -376,6 +387,25 @@ export default class Api extends Cloudflare.Worker<Api>()(
                 .pipe(Effect.map((result) => result.results)),
           },
           {
+            cancel: (runId) => {
+              const now = new Date().toISOString();
+              return database
+                .batch([
+                  database
+                    .prepare(
+                      `UPDATE runs SET status = 'cancelled', finished_at = ?
+                       WHERE id = ? AND status IN ('pending', 'running')`,
+                    )
+                    .bind(now, runId),
+                  database
+                    .prepare(
+                      `UPDATE attempts SET status = 'cancelled', finished_at = ?
+                       WHERE run_id = ? AND status IN ('pending', 'running')`,
+                    )
+                    .bind(now, runId),
+                ])
+                .pipe(Effect.asVoid);
+            },
             get: (runId) =>
               database
                 .prepare(
