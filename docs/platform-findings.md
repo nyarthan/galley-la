@@ -67,7 +67,9 @@ The API Worker has a Cloudflare Cron Trigger every 15 minutes. Each fire atomica
 
 The same cron reconciles active runs older than one hour. It terminates a still-running Workflow when present and records `orchestration_timeout`, preventing stale D1 rows from permanently blocking a repository.
 
-Verified GitHub webhook events can accelerate, but not directly execute, a run. A default-branch push, merged pull request into the default branch, or Dependency Dashboard edit moves `next_run_at` forward to five minutes after receipt. Cron still owns bounded dispatch and overlap prevention, while repeated webhook deliveries only converge on the same earlier due time.
+Verified GitHub webhook events accelerate repository processing without executing Renovate inside the webhook consumer. Default-branch pushes and merged pull requests move `next_run_at` forward by five minutes; cron retains bounded dispatch and overlap prevention for those events.
+
+Dependency Dashboard edits use a separate delayed Cloudflare Queue. The verified webhook enqueues a repository trigger with a 60-second delivery delay, after which the API Worker atomically checks enablement, archival state, idempotency, and active-run overlap before creating a Repository Run. If a run is already active, the repository is marked due for a follow-up instead. This gives dashboard commands roughly one-minute response without holding a Worker request open or bypassing run safeguards.
 
 ## Background process control
 
