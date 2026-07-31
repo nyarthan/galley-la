@@ -2,7 +2,7 @@ import * as Cloudflare from "alchemy/Cloudflare";
 import * as Effect from "effect/Effect";
 import * as HttpServerRequest from "effect/unstable/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/unstable/http/HttpServerResponse";
-import RepositorySandbox from "./repository-sandbox.ts";
+import RenovateProbeWorkflow from "./renovate-probe-workflow.ts";
 import { Database, Storage } from "./resources.ts";
 
 export const handleRequest = (request: HttpServerRequest.HttpServerRequest) =>
@@ -30,7 +30,7 @@ export default class Api extends Cloudflare.Worker<Api>()(
   "Api",
   { main: import.meta.url },
   Effect.gen(function* () {
-    yield* RepositorySandbox;
+    yield* RenovateProbeWorkflow;
     yield* Cloudflare.D1.QueryDatabase(Database);
     yield* Cloudflare.R2.ReadWriteBucket(Storage);
 
