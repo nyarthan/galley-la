@@ -95,7 +95,10 @@ export default class RepositoryRunWorkflow extends Cloudflare.Workflow<Repositor
         sandbox
           .restoreCacheProbeSnapshot(cacheKey)
           .pipe(Effect.catch(() => Effect.succeed({ outcome: "cold" as const }))),
-        taskOptions,
+        {
+          ...taskOptions,
+          timeout: "2 minutes",
+        },
       );
 
       const processId = yield* Cloudflare.Workflows.task(
