@@ -521,7 +521,9 @@ export default class Api extends Cloudflare.Worker<Api>()(
                 const run = yield* database
                   .prepare(
                     `SELECT r.*, a.id AS attempt_id, a.status AS attempt_status,
-                          a.exit_code, a.failure_category, a.log_object_key
+                          a.exit_code, a.failure_category, a.failure_detail,
+                          a.log_object_key, a.cache_restore_status,
+                          a.cache_backup_status
                    FROM runs r LEFT JOIN attempts a ON a.run_id = r.id
                    WHERE r.id = ? ORDER BY a.attempt_number DESC LIMIT 1`,
                   )
