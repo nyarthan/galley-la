@@ -35,4 +35,5 @@ export const reconcileGitHubInstallation = <ApiE, ApiR, StoreE, StoreR>(
 export const shouldReconcileGitHubEvent = (eventName: string): boolean =>
   eventName === "installation" ||
   eventName === "installation_repositories" ||
+  eventName === "installation_target" ||
   eventName === "repository";

@@ -66,6 +66,7 @@ describe("GitHub installation reconciliation", () => {
   it("selects only repository-lifecycle events", () => {
     assert.isTrue(shouldReconcileGitHubEvent("installation"));
     assert.isTrue(shouldReconcileGitHubEvent("installation_repositories"));
+    assert.isTrue(shouldReconcileGitHubEvent("installation_target"));
     assert.isTrue(shouldReconcileGitHubEvent("repository"));
     assert.isFalse(shouldReconcileGitHubEvent("ping"));
     assert.isFalse(shouldReconcileGitHubEvent("pull_request"));
