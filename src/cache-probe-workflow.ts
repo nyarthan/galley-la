@@ -10,10 +10,13 @@ export const CacheProbeInput = Schema.Struct({
 export type CacheProbeInput = typeof CacheProbeInput.Type;
 
 export interface CacheProbeSandbox<R> {
-  readonly createCacheProbeSnapshot: (
-    objectKey: string,
-  ) => Effect.Effect<
-    | { readonly outcome: "success"; readonly sizeBytes: number }
+  readonly createCacheProbeSnapshot: (objectKey: string) => Effect.Effect<
+    | {
+        readonly createdAt: number;
+        readonly expiresAt: number;
+        readonly outcome: "success";
+        readonly sizeBytes: number;
+      }
     | { readonly message: string; readonly outcome: "failure" },
     unknown,
     R
@@ -32,8 +35,10 @@ export interface CacheProbeSandbox<R> {
 }
 
 export interface CacheProbeResult {
+  readonly createdAt: number;
   readonly destinationCleanup: "destroyed" | "failed";
   readonly destinationSandboxId: string;
+  readonly expiresAt: number;
   readonly marker: string;
   readonly outcome: "success";
   readonly restoredMarker: string;
@@ -129,8 +134,10 @@ export const runCacheProbe = <R>(
     }
 
     return {
+      createdAt: snapshotCreation.createdAt,
       destinationCleanup,
       destinationSandboxId,
+      expiresAt: snapshotCreation.expiresAt,
       marker,
       outcome: "success",
       restoredMarker,

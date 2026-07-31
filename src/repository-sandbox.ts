@@ -1,5 +1,6 @@
 import * as Cloudflare from "alchemy/Cloudflare";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -32,6 +33,8 @@ export const CACHE_ROOT = "/workspace/cache";
 export const CACHE_PROBE_MARKER = `${CACHE_ROOT}/probe-marker`;
 export const CACHE_PROBE_ARCHIVE = "/var/backups/cache-probe.sqsh";
 export const CACHE_PROBE_MAX_ARCHIVE_BYTES = 8 * 1024 * 1024;
+export const CACHE_PROBE_SNAPSHOT_FORMAT_VERSION = 1;
+export const CACHE_PROBE_SNAPSHOT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export class CacheSnapshotTooLarge extends Data.TaggedError("CacheSnapshotTooLarge")<{
   readonly maxBytes: number;
@@ -107,9 +110,16 @@ export const makeCacheProbe = <E, R>(sandbox: SandboxCacheApi<E, R>) => ({
     sandbox.writeFile(CACHE_PROBE_MARKER, marker, "utf-8").pipe(Effect.asVoid),
 });
 
+const FiniteNumber = Schema.Number.check(Schema.isFinite());
+
 const StoredCacheProbeSnapshot = Schema.Struct({
-  archiveBase64: Schema.String,
-  sizeBytes: Schema.Number,
+  createdAt: FiniteNumber,
+  expiresAt: FiniteNumber,
+  snapshot: Schema.Struct({
+    archiveBase64: Schema.String,
+    sizeBytes: FiniteNumber,
+  }),
+  version: Schema.Literal(CACHE_PROBE_SNAPSHOT_FORMAT_VERSION),
 });
 
 export interface CacheProbeOperations<E, R> {
@@ -124,31 +134,54 @@ export interface CacheProbeStore<E, R> {
   readonly put: (key: string, value: string) => Effect.Effect<unknown, E, R>;
 }
 
+export interface CacheProbeSnapshotPolicy<R> {
+  readonly nowMillis: () => Effect.Effect<number, never, R>;
+  readonly ttlMs: number;
+}
+
 export const decodeCacheProbeSnapshot = (
   value: Option.Option<string>,
+  nowMillis: number,
 ): Option.Option<CacheProbeSnapshot> =>
   Option.flatMap(value, (text) => {
     try {
-      return Schema.decodeUnknownOption(StoredCacheProbeSnapshot)(JSON.parse(text));
+      return Schema.decodeUnknownOption(StoredCacheProbeSnapshot)(JSON.parse(text)).pipe(
+        Option.filter(
+          ({ createdAt, expiresAt }) => createdAt <= expiresAt && nowMillis < expiresAt,
+        ),
+        Option.map(({ snapshot }) => snapshot),
+      );
     } catch {
       return Option.none();
     }
   });
 
-export const makePersistedCacheProbe = <CacheE, CacheR, StoreE, StoreR>(
+export const makePersistedCacheProbe = <CacheE, CacheR, StoreE, StoreR, PolicyR>(
   cache: CacheProbeOperations<CacheE, CacheR>,
   store: CacheProbeStore<StoreE, StoreR>,
+  policy: CacheProbeSnapshotPolicy<PolicyR>,
 ) => ({
   createSnapshot: (objectKey: string) =>
     Effect.gen(function* () {
       const snapshot = yield* cache.createSnapshot();
-      yield* store.put(objectKey, JSON.stringify(snapshot));
-      return { sizeBytes: snapshot.sizeBytes };
+      const createdAt = yield* policy.nowMillis();
+      const expiresAt = createdAt + policy.ttlMs;
+      yield* store.put(
+        objectKey,
+        JSON.stringify({
+          createdAt,
+          expiresAt,
+          snapshot,
+          version: CACHE_PROBE_SNAPSHOT_FORMAT_VERSION,
+        }),
+      );
+      return { createdAt, expiresAt, sizeBytes: snapshot.sizeBytes };
     }),
   restoreSnapshot: (objectKey: string) =>
     Effect.gen(function* () {
       const stored = yield* store.get(objectKey);
-      const snapshot = decodeCacheProbeSnapshot(stored);
+      const nowMillis = yield* policy.nowMillis();
+      const snapshot = decodeCacheProbeSnapshot(stored, nowMillis);
       if (Option.isNone(snapshot)) {
         return "cold" as const;
       }
@@ -244,19 +277,26 @@ export default class RepositorySandbox extends Cloudflare.DurableObject<Reposito
       const { fetch } = yield* runtime.getTcpPort(3000);
       const sandbox = makeSandboxApi(fetch);
       const cacheProbe = makeCacheProbe(sandbox);
-      const persistedCacheProbe = makePersistedCacheProbe(cacheProbe, {
-        get: (key) =>
-          bucket
-            .get(key)
-            .pipe(
-              Effect.flatMap((object) =>
-                object === null
-                  ? Effect.succeed(Option.none())
-                  : object.text().pipe(Effect.map(Option.some)),
+      const persistedCacheProbe = makePersistedCacheProbe(
+        cacheProbe,
+        {
+          get: (key) =>
+            bucket
+              .get(key)
+              .pipe(
+                Effect.flatMap((object) =>
+                  object === null
+                    ? Effect.succeed(Option.none())
+                    : object.text().pipe(Effect.map(Option.some)),
+                ),
               ),
-            ),
-        put: (key, value) => bucket.put(key, value),
-      });
+          put: (key, value) => bucket.put(key, value),
+        },
+        {
+          nowMillis: () => Clock.currentTimeMillis,
+          ttlMs: CACHE_PROBE_SNAPSHOT_TTL_MS,
+        },
+      );
       const timeoutProcess = makeTimeoutProbeProcess(sandbox);
       const versionProcess = makeRenovateVersionProcess(sandbox);
 
@@ -265,7 +305,12 @@ export default class RepositorySandbox extends Cloudflare.DurableObject<Reposito
           Effect.exit(persistedCacheProbe.createSnapshot(objectKey)).pipe(
             Effect.map((exit) =>
               exit._tag === "Success"
-                ? { outcome: "success" as const, sizeBytes: exit.value.sizeBytes }
+                ? {
+                    createdAt: exit.value.createdAt,
+                    expiresAt: exit.value.expiresAt,
+                    outcome: "success" as const,
+                    sizeBytes: exit.value.sizeBytes,
+                  }
                 : {
                     message: Cause.pretty(exit.cause),
                     outcome: "failure" as const,

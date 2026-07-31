@@ -36,7 +36,11 @@ The deployed cache probe successfully:
 6. verified the marker; and
 7. destroyed the destination runtime.
 
-The probe stores a base64-encoded archive in a JSON R2 object and enforces an 8 MiB archive limit. This is intentionally bounded platform-proof code, not the production cache transfer design. Real Renovate caches can exceed Worker/RPC payload limits and must use direct streaming or presigned R2 transfers. Missing or malformed snapshot objects decode as an absent snapshot and continue cold.
+The probe stores a base64-encoded archive in a versioned JSON R2 envelope and enforces an 8 MiB archive limit. The envelope records epoch-millisecond `createdAt` and `expiresAt` metadata with a seven-day TTL. Missing, malformed, expired, or incompatible-version objects decode as an absent snapshot and continue cold without attempting a container restore.
+
+Expiration is currently logical: an expired object is ignored but remains physically stored. Production cache storage needs an R2 lifecycle or explicit deletion policy so logical expiration also bounds storage consumption.
+
+This is intentionally bounded platform-proof code, not the production cache transfer design. Real Renovate caches can exceed Worker/RPC payload limits and must use direct streaming or presigned R2 transfers.
 
 With the current Alchemy Container Durable Object integration, the R2 transfer is owned by the repository Durable Object so archive bytes do not cross the Workflow RPC boundary and no R2 credentials enter the container.
 
