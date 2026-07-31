@@ -97,6 +97,7 @@ export default class RepositorySandbox extends Cloudflare.DurableObject<Reposito
       const versionProcess = makeRenovateVersionProcess(sandbox);
 
       return {
+        destroyRuntime: () => runtime.destroy(),
         renovateVersion: () =>
           sandbox
             .execute(RENOVATE_VERSION_COMMAND, RENOVATE_VERSION_TIMEOUT_MS)

@@ -22,6 +22,11 @@ const probeWorkflow: ProbeWorkflowClient = {
       status: () =>
         Effect.succeed({
           output: {
+            cleanup: { outcome: "destroyed" },
+            logs: {
+              objectKey: "probes/probe-instance-1/renovate-version.json",
+              outcome: "stored",
+            },
             outcome: "success",
             processId: "process-1",
             renovateVersion: "43.279.0",
@@ -98,6 +103,11 @@ describe("API Worker", () => {
       assert.strictEqual(response.status, 200);
       assert.deepStrictEqual(body, {
         output: {
+          cleanup: { outcome: "destroyed" },
+          logs: {
+            objectKey: "probes/probe-instance-1/renovate-version.json",
+            outcome: "stored",
+          },
           outcome: "success",
           processId: "process-1",
           renovateVersion: "43.279.0",
